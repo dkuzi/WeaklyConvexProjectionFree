@@ -29,6 +29,8 @@ function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
 
     best_lb, best_ub = -Inf, Inf
     best_x = copy(x0)
+    lmo_calls      = 0           # all LMO calls (dual block + certificate)
+    cert_lmo_calls = 0           # LMO calls made by the certificate only
     t = 1
     while t <= maxiter
         # ---- dual block ----
@@ -38,6 +40,7 @@ function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
         for r in 1:bt
             Qbar .+= Q                               # Q_{t,r}, before update
             x = compute_extreme_point(lmo, -Q)       # argmax_x <Q, x>
+            lmo_calls += 1
             x_sum .+= (t / bt) .* x
             @. tmp = Q + step * (yt - x)
             Q .= tmp .* min(1.0, G / norm(tmp))      # proj onto B(0, G)
@@ -57,7 +60,9 @@ function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
 
         # ---- stopping check ----
         if t % check_every == 0 || t == maxiter
-            lb = certificate_lower_bound(lmo, z, R, mu, W, a_sum, k_sum, Q_sum)
+            lb = certificate_lower_bound(lmo, z, R, mu, W, a_sum, k_sum, Q_sum)   # 1 LMO call
+            lmo_calls += 1
+            cert_lmo_calls += 1
             xbar = x_sum ./ W
             ub = f(xbar)
             best_lb = max(best_lb, lb)
@@ -75,7 +80,8 @@ function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
         @. yt = z + (tmp - z) / max(1.0, d / R)      # proj onto B(z, R)
         t += 1
     end
-    return best_x, (lb=best_lb, ub=best_ub, gap=best_ub - best_lb, iters=min(t, maxiter))
+    return best_x, (lb=best_lb, ub=best_ub, gap=best_ub - best_lb, iters=min(t, maxiter),
+                    lmo_calls=lmo_calls, cert_lmo_calls=cert_lmo_calls)
 end
 
 function certificate_lower_bound(lmo, z, R, mu, W, a_sum, k_sum, Q_sum)

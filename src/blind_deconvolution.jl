@@ -68,7 +68,6 @@ function grad!(P::BlindDeconvolution, storage, z)
     return storage
 end
 
-# (f, grad!) closures in the form FrankWolfe.jl expects
 oracles(P::BlindDeconvolution) = (z -> P(z), (storage, z) -> grad!(P, storage, z))
 
 weak_convexity_modulus(P::BlindDeconvolution) =
