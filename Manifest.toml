@@ -2,7 +2,7 @@
 
 julia_version = "1.12.1"
 manifest_format = "2.0"
-project_hash = "f358d505d91fa0a24d1dd3179f5c7c33b10659dd"
+project_hash = "d1cbe2e637c73093879c549cb51c22fdc8d6c234"
 
 [[deps.AliasTables]]
 deps = ["PtrArrays", "Random"]
@@ -1069,7 +1069,7 @@ uuid = "a2964d1f-97da-50d4-b82a-358c7fce9d89"
 version = "1.24.0+0"
 
 [[deps.WeaklyConvexProjectionFree]]
-deps = ["DelimitedFiles", "FrankWolfe", "LinearAlgebra", "Plots", "StableRNGs"]
+deps = ["DelimitedFiles", "FrankWolfe", "LaTeXStrings", "LinearAlgebra", "Plots", "StableRNGs"]
 path = "."
 uuid = "5bd326af-72bc-4546-8eb4-3e1e1b04e252"
 version = "1.0.0-DEV"

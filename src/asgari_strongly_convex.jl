@@ -2,37 +2,54 @@
     This function implements the adapted algorithm of Asgari & Neely to the strongly convex setting as proposed in [add link to thesis here].
     We keep track of a best lower bound and terminate the solving process when the gap between our current best value and the best lower bound reaches the desired tolerance.
     This may not always be the true gap to the optimal value but the certificate does not need to know the optimal solution to provide a valid lower bound.
+
+    Works for any array shape of `x0` (vectors, matrices, ...): all work arrays take the shape of `x0`, `norm` and `dot`
+    are the Euclidean / Frobenius ones, and `lmo` receives directions of that same shape.
+
+    `time_limit` (seconds) is checked at the start of every iteration. If it is reached, the iterates computed so far
+    are evaluated once more (unless the last iteration already was) and the best point found is returned,
+    with `timed_out = true` in the returned stats.
 """
 function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
-                                maxiter=0, tol=1e-2, check_every=1, verbose=false)
+                                maxiter=0, tol=1e-2, check_every=1, verbose=false,
+                                time_limit=Inf)   # wall-clock limit in seconds, checked at the start of each iteration
+    t_start = time()
     if maxiter == 0
         maxiter = ceil(Int, 16 * G^2 / (mu * tol))
     elseif maxiter > 0
         tol = 16 * G^2 / (mu * (maxiter + 1))
     end
-    n = length(x0)
-    z = x0                       # ball center, z ∈ X
+    z  = Array{Float64}(x0)      # ball center, z ∈ X (dense copy: x0 may be e.g. a FrankWolfe.RankOneMatrix)
+    sz = size(z)                 # vector or matrix shape, used for all work arrays
 
-    Q    = zeros(n)              # Q_{t,1}, carried across blocks
-    Qbar = zeros(n)
-    yt   = copy(x0)
-    gt   = zeros(n)
-    tmp  = zeros(n)
-    a    = zeros(n)
+    Q    = zeros(sz)             # Q_{t,1}, carried across blocks
+    Qbar = zeros(sz)
+    yt   = copy(z)
+    gt   = zeros(sz)
+    tmp  = zeros(sz)
+    a    = zeros(sz)
 
     # accumulators (unnormalized weight t)
     W     = 0.0
-    x_sum = zeros(n)             # Σ_t (t/b_t) Σ_r x_{t,r}  (total weight W)
-    a_sum = zeros(n)             # Σ_t t (a_t - z)
+    x_sum = zeros(sz)            # Σ_t (t/b_t) Σ_r x_{t,r}  (total weight W)
+    a_sum = zeros(sz)            # Σ_t t (a_t - z)
     k_sum = 0.0                  # Σ_t t (f(y_t) - |g_t|²/(2μ) + μ/2 |a_t - z|²)
-    Q_sum = zeros(n)             # Σ_t t Q̄_t
+    Q_sum = zeros(sz)            # Σ_t t Q̄_t
 
     best_lb, best_ub = -Inf, Inf
-    best_x = copy(x0)
+    best_x = copy(z)
     lmo_calls      = 0           # all LMO calls (dual block + certificate)
     cert_lmo_calls = 0           # LMO calls made by the certificate only
+    timed_out      = false
+    last_checked   = 0           # last iteration at which the stopping check was evaluated
     t = 1
     while t <= maxiter
+        # ---- time limit ----
+        if time() - t_start >= time_limit
+            timed_out = true
+            break
+        end
+
         # ---- dual block ----
         bt = ceil(Int, (mu^2 * R^2 / G^2) * t)
         step = mu / bt
@@ -63,6 +80,7 @@ function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
             lb = certificate_lower_bound(lmo, z, R, mu, W, a_sum, k_sum, Q_sum)   # 1 LMO call
             lmo_calls += 1
             cert_lmo_calls += 1
+            last_checked = t
             xbar = x_sum ./ W
             ub = f(xbar)
             best_lb = max(best_lb, lb)
@@ -80,8 +98,25 @@ function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
         @. yt = z + (tmp - z) / max(1.0, d / R)      # proj onto B(z, R)
         t += 1
     end
-    return best_x, (lb=best_lb, ub=best_ub, gap=best_ub - best_lb, iters=min(t, maxiter),
-                    lmo_calls=lmo_calls, cert_lmo_calls=cert_lmo_calls)
+
+    # timed out with unevaluated iterations: evaluate them once so their progress is not lost
+    if timed_out && W > 0 && last_checked < t - 1
+        lb = certificate_lower_bound(lmo, z, R, mu, W, a_sum, k_sum, Q_sum)       # 1 LMO call
+        lmo_calls += 1
+        cert_lmo_calls += 1
+        xbar = x_sum ./ W
+        ub = f(xbar)
+        best_lb = max(best_lb, lb)
+        if ub < best_ub
+            best_ub = ub
+            best_x .= xbar
+        end
+    end
+    verbose && timed_out && println("time limit of $(time_limit) s reached after $(t - 1) iterations")
+
+    iters = timed_out ? t - 1 : min(t, maxiter)       # completed iterations
+    return best_x, (lb=best_lb, ub=best_ub, gap=best_ub - best_lb, iters=iters,
+                    lmo_calls=lmo_calls, cert_lmo_calls=cert_lmo_calls, timed_out=timed_out)
 end
 
 function certificate_lower_bound(lmo, z, R, mu, W, a_sum, k_sum, Q_sum)
