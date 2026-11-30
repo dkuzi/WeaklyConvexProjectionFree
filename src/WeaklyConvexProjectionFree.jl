@@ -11,6 +11,7 @@ include("phase_retrieval_matrix_based.jl")
 include("ppa_routine.jl")
 include("setup_blind_deconvolution.jl")
 include("setup_phase_retrieval.jl")
+include("matrix_phase_retrieval.jl")
 
 export schedule_phase_retrieval, schedule_blind_deconvolution
 export PhaseRetrieval, PhaseRetrievalMatrix, BlindDeconvolution

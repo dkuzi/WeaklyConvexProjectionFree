@@ -14,9 +14,9 @@ function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
                                 maxiter=0, tol=1e-2, check_every=1, verbose=false,
                                 time_limit=Inf)   # wall-clock limit in seconds, checked at the start of each iteration
     t_start = time()
-    if maxiter == 0
+    if maxiter == 0 && tol > 0
         maxiter = ceil(Int, 16 * G^2 / (mu * tol))
-    elseif maxiter > 0
+    elseif maxiter > 0 && tol == 0
         tol = 16 * G^2 / (mu * (maxiter + 1))
     end
     z  = Array{Float64}(x0)      # ball center, z ∈ X (dense copy: x0 may be e.g. a FrankWolfe.RankOneMatrix)
