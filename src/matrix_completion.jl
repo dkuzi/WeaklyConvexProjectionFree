@@ -7,13 +7,15 @@
 # (`a` is the usual MCP parameter "λ"; renamed to avoid a clash with the prox parameter λ of the PPA.)
 #
 # Run from the project root:
-#     julia --project=. src/matrix_completion.jl [time_limit_in_seconds]
+#     julia --project=. src/matrix_completion.jl [time_limit_in_seconds] [fraction] [seed]
+# e.g. one hour on a random 40% of the ratings:  julia --project=. src/matrix_completion.jl 3600 0.4
 #
 # The solver files are included directly, so the package module is not needed.
 
 using FrankWolfe
 using LinearAlgebra
 using DelimitedFiles
+using StableRNGs
 
 include("asgari_strongly_convex.jl")
 include("ppa_routine.jl")
@@ -29,13 +31,22 @@ struct MatrixCompletion
 end
 
 """
-    load_movielens(path; a=1.0, gamma=2.0, center=true)
+    load_movielens(path; a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0)
 
 Read `ratings.csv` (userId, movieId, rating, timestamp) into a `MatrixCompletion` problem.
 With `center=true` the mean rating is subtracted from all observations.
+
+With `fraction < 1` only a uniformly random subset of that share of the ratings is kept (reproducible via `seed`).
+Users and movies without any remaining rating are dropped, and the mean is taken over the subset.
 """
-function load_movielens(path; a=1.0, gamma=2.0, center=true)
+function load_movielens(path; a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0)
+    0 < fraction <= 1 || throw(ArgumentError("fraction must lie in (0, 1]"))
     data, _ = readdlm(path, ',', Float64; header=true)
+    if fraction < 1
+        N = size(data, 1)
+        keep = sortperm(rand(StableRNG(seed), N))[1:max(1, round(Int, fraction * N))]
+        data = data[sort!(keep), :]
+    end
     users  = Int.(data[:, 1])
     movies = Int.(data[:, 2])
     ratings = data[:, 3]
@@ -110,14 +121,14 @@ function problem_constants(P::MatrixCompletion, tau; tight_R=false, lambda=P.gam
 end
 
 """
-    setup_matrix_completion(path; tau=nothing, a=1.0, gamma=2.0, center=true)
+    setup_matrix_completion(path; tau=nothing, a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0)
 
 Everything needed by `proximal_point` / `proximal_point_staged`.
 By default τ = ‖P_Ω(M)‖* and `f_star = 0`. With a user-chosen smaller `tau` (low-rank regularization)
 the optimal value is unknown and `f_star = nothing`.
 """
-function setup_matrix_completion(path; tau=nothing, a=1.0, gamma=2.0, center=true)
-    P = load_movielens(path; a=a, gamma=gamma, center=center)
+function setup_matrix_completion(path; tau=nothing, a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0)
+    P = load_movielens(path; a=a, gamma=gamma, center=center, fraction=fraction, seed=seed)
     tau_interp = interpolant_nuclear_norm(P)
     # tiny safety margin against round-off in the SVD
     tau = tau === nothing ? (1 + 1e-8) * tau_interp : float(tau)
@@ -133,9 +144,11 @@ end
 # ---------------------------------------------------------------------------------------------------
 if abspath(PROGRAM_FILE) == @__FILE__
     time_limit = isempty(ARGS) ? 3600.0 : parse(Float64, ARGS[1])
+    fraction   = length(ARGS) < 2 ? 1.0 : parse(Float64, ARGS[2])
+    seed       = length(ARGS) < 3 ? 0 : parse(Int, ARGS[3])
     root = joinpath(@__DIR__, "..")
 
-    S = setup_matrix_completion(joinpath(root, "ml-latest-small", "ratings.csv"))
+    S = setup_matrix_completion(joinpath(root, "ml-latest-small", "ratings.csv"); fraction=fraction, seed=seed)
     println("users=$(S.P.m)  movies=$(S.P.n)  observations=$(length(S.P.idx))")
     println("tau=$(S.tau)  rho=$(S.rho)  R=$(S.R)  G=$(S.G)  f(x0)=$(S.f(S.x0))")
 
@@ -144,7 +157,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     x, history = proximal_point_staged(S.f, S.grad_f!, S.x0, S.rho, S.lmo, S.R, S.G;
                                        f_star=S.f_star, primal_tol=1e-2 * S.f(S.x0),
                                        time_limit=time_limit, inner_check_every=5, verbose=true,
-                                       file_name=joinpath(root, "output", "matrix_completion_movielens.csv"))
+                                       file_name=joinpath(root, "output", "matrix_completion_movielens_$(fraction)_$(seed).csv"))
 
     res = x[S.P.idx] .- S.P.vals
     println("final f=$(S.f(x))  training RMSE=$(sqrt(sum(abs2, res) / length(res)))  outer iterations=$(length(history))")
