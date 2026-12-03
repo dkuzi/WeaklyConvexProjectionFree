@@ -13,7 +13,7 @@
 # force-stopped by the server. If you make the expected time too long, it will
 # take longer for the job to start. Here, we say the job will take 5 minutes.
 #              d-hh:mm:ss
-#SBATCH --time=0-10:00:00
+#SBATCH --time=0-02:00:00
 
 # Define the partition on which the job shall run. May be omitted.
 # How much memory you need.
@@ -21,7 +21,7 @@
 ## We want to run on htc-cmp[101-148]
 #SBATCH --constraint="Gold6338"
 
-#SBATCH --output=/home/htc/dkuzinow/SCRATCH/phase_retrieval/%x_%j.out
+#SBATCH --output=/home/htc/dkuzinow/SCRATCH/matrix_completion/%x_%j.out
 
 
 # Turn on mail notification. There are many possible self-explaining values:
@@ -29,4 +29,4 @@
 # For more values, check "man sbatch"
 #SBATCH --mail-type=FAIL
 
-julia --project src/run_phase_retrieval.jl $1 $2 $3 
+julia --project src/matrix_completion.jl $1 $2 $3 

@@ -89,6 +89,13 @@ function oracles(P::MatrixCompletion)
 end
 
 """
+    rmse(P, X)
+
+Root mean squared error of X on the observed (training) entries, in rating points.
+"""
+rmse(P::MatrixCompletion, X) = sqrt(sum(abs2(X[i] - v) for (i, v) in zip(P.idx, P.vals)) / length(P.idx))
+
+"""
     interpolant_nuclear_norm(P)
 
 ‖P_Ω(M)‖*, the nuclear norm of the zero-filled observation matrix. That matrix fits all observations
@@ -155,10 +162,11 @@ if abspath(PROGRAM_FILE) == @__FILE__
     # inner_check_every is small on purpose: iteration t of the inner solver costs about t LMO calls
     # (one SVD each), and the inner solver can only stop at a check.
     x, history = proximal_point_staged(S.f, S.grad_f!, S.x0, S.rho, S.lmo, S.R, S.G;
-                                       f_star=S.f_star, primal_tol=1e-2 * S.f(S.x0),
-                                       time_limit=time_limit, inner_check_every=5, verbose=true,
+                                       f_star=S.f_star, primal_tol=1e-1 * S.f(S.x0),
+                                       time_limit=time_limit, inner_check_every=100, verbose=true,
+                                       # not a distance: logs the training RMSE in the CSV column "dist_to_solution"
+                                       dist_to_solution=X -> rmse(S.P, X),
                                        file_name=joinpath(root, "output", "matrix_completion_movielens_$(fraction)_$(seed).csv"))
 
-    res = x[S.P.idx] .- S.P.vals
-    println("final f=$(S.f(x))  training RMSE=$(sqrt(sum(abs2, res) / length(res)))  outer iterations=$(length(history))")
+    println("final f=$(S.f(x))  training RMSE=$(rmse(S.P, x))  outer iterations=$(length(history))")
 end
