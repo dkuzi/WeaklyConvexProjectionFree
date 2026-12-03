@@ -10,15 +10,13 @@
 #     julia --project=. src/matrix_completion.jl [time_limit_in_seconds] [fraction] [seed]
 # e.g. one hour on a random 40% of the ratings:  julia --project=. src/matrix_completion.jl 3600 0.4
 #
-# The solver files are included directly, so the package module is not needed.
+# The solvers come from the package WeaklyConvexProjectionFree (activated by --project=.).
 
+using WeaklyConvexProjectionFree
 using FrankWolfe
 using LinearAlgebra
 using DelimitedFiles
 using StableRNGs
-
-include("asgari_strongly_convex.jl")
-include("ppa_routine.jl")
 
 struct MatrixCompletion
     m::Int                      # number of users
