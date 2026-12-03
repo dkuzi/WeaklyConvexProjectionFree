@@ -7,8 +7,9 @@
 # (`a` is the usual MCP parameter "λ"; renamed to avoid a clash with the prox parameter λ of the PPA.)
 #
 # Run from the project root:
-#     julia --project=. src/matrix_completion.jl [time_limit_in_seconds] [fraction] [seed]
+#     julia --project=. src/matrix_completion.jl [time_limit_in_seconds] [fraction] [seed] [remove_biases] [tight_tau]
 # e.g. one hour on a random 40% of the ratings:  julia --project=. src/matrix_completion.jl 3600 0.4
+# with biases removed and the smallest τ:        julia --project=. src/matrix_completion.jl 3600 0.4 0 true true
 #
 # The solvers come from the package WeaklyConvexProjectionFree (activated by --project=.).
 
@@ -22,22 +23,52 @@ struct MatrixCompletion
     m::Int                      # number of users
     n::Int                      # number of movies (only those with at least one rating)
     idx::Vector{Int}            # linear (column-major) indices of the observed entries Ω
-    vals::Vector{Float64}       # observed values M_ij, shifted by -offset
-    offset::Float64             # mean rating if centered, else 0; predicted rating = X_ij + offset
+    vals::Vector{Float64}       # observed values M_ij, minus offset (and minus the biases, if removed)
+    offset::Float64             # mean rating if centered, else 0
+    user_bias::Vector{Float64}  # zeros unless remove_biases
+    movie_bias::Vector{Float64} # predicted rating = X_ij + offset + user_bias[i] + movie_bias[j]
     a::Float64                  # MCP slope at 0
     gamma::Float64              # MCP concavity parameter
 end
 
 """
-    load_movielens(path; a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0)
+    fit_biases(idx, vals, m, n; reg=5.0, sweeps=30) -> (user_bias, movie_bias)
+
+Ridge-regularised least squares fit of vals ≈ user_bias[i] + movie_bias[j] on the observed entries
+(alternating minimization; `reg` > 0 shrinks the biases of users / movies with few ratings).
+"""
+function fit_biases(idx, vals, m, n; reg=5.0, sweeps=30)
+    users  = [mod1(i, m) for i in idx]
+    movies = [fld1(i, m) for i in idx]
+    bu, bm = zeros(m), zeros(n)
+    function update!(b, key, other, other_key)
+        s, c = zeros(length(b)), zeros(length(b))
+        for k in eachindex(vals)
+            s[key[k]] += vals[k] - other[other_key[k]]
+            c[key[k]] += 1
+        end
+        b .= s ./ (c .+ reg)
+    end
+    for _ in 1:sweeps
+        update!(bu, users, bm, movies)
+        update!(bm, movies, bu, users)
+    end
+    return bu, bm
+end
+
+"""
+    load_movielens(path; a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0, remove_biases=false, bias_reg=5.0)
 
 Read `ratings.csv` (userId, movieId, rating, timestamp) into a `MatrixCompletion` problem.
 With `center=true` the mean rating is subtracted from all observations.
+With `remove_biases=true`, user and movie biases (see `fit_biases`) are subtracted as well, so that X only
+completes the residuals. The biases are not part of the nuclear norm constraint.
 
 With `fraction < 1` only a uniformly random subset of that share of the ratings is kept (reproducible via `seed`).
 Users and movies without any remaining rating are dropped, and the mean is taken over the subset.
 """
-function load_movielens(path; a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0)
+function load_movielens(path; a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0,
+                        remove_biases=false, bias_reg=5.0)
     0 < fraction <= 1 || throw(ArgumentError("fraction must lie in (0, 1]"))
     data, _ = readdlm(path, ',', Float64; header=true)
     if fraction < 1
@@ -57,7 +88,13 @@ function load_movielens(path; a=1.0, gamma=2.0, center=true, fraction=1.0, seed=
     allunique(idx) || error("duplicate (user, movie) pairs in $path")
 
     offset = center ? sum(ratings) / length(ratings) : 0.0
-    return MatrixCompletion(m, n, idx, ratings .- offset, offset, a, gamma)
+    vals = ratings .- offset
+    bu, bm = zeros(m), zeros(n)
+    if remove_biases
+        bu, bm = fit_biases(idx, vals, m, n; reg=bias_reg)
+        vals .-= [bu[mod1(i, m)] + bm[fld1(i, m)] for i in idx]
+    end
+    return MatrixCompletion(m, n, idx, vals, offset, bu, bm, a, gamma)
 end
 
 mcp(t, a, gamma)    = abs(t) <= gamma * a ? a * abs(t) - t^2 / (2 * gamma) : gamma * a^2 / 2
@@ -107,6 +144,46 @@ function interpolant_nuclear_norm(P::MatrixCompletion)
 end
 
 """
+    min_nuclear_norm(P; tol=1e-3, maxiter=2000, thr=20.0, relax=1.5, verbose=false) -> (upper, lower, X)
+
+Smallest nuclear norm among all exact fits:  min ‖X‖*  s.t.  X_ij = M_ij on Ω,
+computed by (over-relaxed) Douglas-Rachford splitting. This is the smallest τ for which f_star = 0.
+
+- `upper` = ‖X‖* of the returned X, which fits the data exactly, so τ = `upper` is always safe.
+- `lower` is a certified lower bound from the dual  max ⟨Λ, M⟩  s.t.  Λ zero outside Ω, ‖Λ‖₂ ≤ 1.
+Stops when (upper - lower) / upper ≤ `tol` or after `maxiter` iterations (one m×m eigendecomposition each).
+"""
+function min_nuclear_norm(P::MatrixCompletion; tol=1e-3, maxiter=2000, thr=20.0, relax=1.5, verbose=false)
+    Z = zeros(P.m, P.n)
+    Z[P.idx] .= P.vals
+    X_best = copy(Z)                      # the zero-filled matrix is a first exact fit
+    upper, lower = sum(svdvals(X_best)), 0.0
+    for it in 1:maxiter
+        X = copy(Z)
+        X[P.idx] .= P.vals                # projection onto the exact fits
+        W = 2 .* X .- Z
+        E = eigen(Symmetric(W * W'))      # singular value thresholding of W via W W'
+        sv = sqrt.(max.(E.values, 0.0))
+        shrink = [s > thr ? 1 - thr / s : 0.0 for s in sv]
+        Y = E.vectors * (shrink .* (E.vectors' * W))
+        if it % 10 == 0 || it == maxiter
+            nuc = sum(svdvals(X))
+            if nuc < upper
+                upper = nuc
+                X_best .= X
+            end
+            Lambda = zeros(P.m, P.n)
+            Lambda[P.idx] .= (W[P.idx] .- Y[P.idx]) ./ thr
+            lower = max(lower, dot(Lambda[P.idx], P.vals) / max(1.0, opnorm(Lambda)))
+            verbose && it % 50 == 0 && println("min_nuclear_norm it=$it  upper=$upper  lower=$lower")
+            (upper - lower) <= tol * upper && break
+        end
+        Z .+= relax .* (Y .- X)
+    end
+    return upper, lower, X_best
+end
+
+"""
     problem_constants(P, tau; tight_R=false, lambda=P.gamma / 2) -> (rho, R, G)
 
 - rho = 1/γ : weak convexity modulus of f w.r.t. the Frobenius norm,
@@ -126,15 +203,19 @@ function problem_constants(P::MatrixCompletion, tau; tight_R=false, lambda=P.gam
 end
 
 """
-    setup_matrix_completion(path; tau=nothing, a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0)
+    setup_matrix_completion(path; tau=nothing, a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0,
+                            remove_biases=false, bias_reg=5.0, tight_tau=false, tau_tol=1e-3, verbose=false)
 
 Everything needed by `proximal_point` / `proximal_point_staged`.
-By default τ = ‖P_Ω(M)‖* and `f_star = 0`. With a user-chosen smaller `tau` (low-rank regularization)
-the optimal value is unknown and `f_star = nothing`.
+By default τ = ‖P_Ω(M)‖* and `f_star = 0`. With `tight_tau=true`, τ is instead the (numerically) smallest
+nuclear norm of an exact fit, see `min_nuclear_norm`; still `f_star = 0`, but computing it takes a while.
+With a user-chosen smaller `tau` (low-rank regularization) the optimal value is unknown and `f_star = nothing`.
 """
-function setup_matrix_completion(path; tau=nothing, a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0)
-    P = load_movielens(path; a=a, gamma=gamma, center=center, fraction=fraction, seed=seed)
-    tau_interp = interpolant_nuclear_norm(P)
+function setup_matrix_completion(path; tau=nothing, a=1.0, gamma=2.0, center=true, fraction=1.0, seed=0,
+                                 remove_biases=false, bias_reg=5.0, tight_tau=false, tau_tol=1e-3, verbose=false)
+    P = load_movielens(path; a=a, gamma=gamma, center=center, fraction=fraction, seed=seed,
+                       remove_biases=remove_biases, bias_reg=bias_reg)
+    tau_interp = tight_tau ? first(min_nuclear_norm(P; tol=tau_tol, verbose=verbose)) : interpolant_nuclear_norm(P)
     # tiny safety margin against round-off in the SVD
     tau = tau === nothing ? (1 + 1e-8) * tau_interp : float(tau)
     f_star = tau >= tau_interp ? 0.0 : nothing
@@ -151,9 +232,13 @@ if abspath(PROGRAM_FILE) == @__FILE__
     time_limit = isempty(ARGS) ? 3600.0 : parse(Float64, ARGS[1])
     fraction   = length(ARGS) < 2 ? 1.0 : parse(Float64, ARGS[2])
     seed       = length(ARGS) < 3 ? 0 : parse(Int, ARGS[3])
+    remove_biases = length(ARGS) < 4 ? false : parse(Bool, ARGS[4])
+    tight_tau     = length(ARGS) < 5 ? false : parse(Bool, ARGS[5])
+    suffix = (remove_biases ? "_nobias" : "") * (tight_tau ? "_tighttau" : "")
     root = joinpath(@__DIR__, "..")
 
-    S = setup_matrix_completion(joinpath(root, "ml-latest-small", "ratings.csv"); fraction=fraction, seed=seed)
+    S = setup_matrix_completion(joinpath(root, "ml-latest-small", "ratings.csv"); fraction=fraction, seed=seed,
+                                remove_biases=remove_biases, tight_tau=tight_tau, verbose=true)
     println("users=$(S.P.m)  movies=$(S.P.n)  observations=$(length(S.P.idx))")
     println("tau=$(S.tau)  rho=$(S.rho)  R=$(S.R)  G=$(S.G)  f(x0)=$(S.f(S.x0))")
 
@@ -164,7 +249,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
                                        time_limit=time_limit, inner_check_every=100, verbose=true,
                                        # not a distance: logs the training RMSE in the CSV column "dist_to_solution"
                                        dist_to_solution=X -> rmse(S.P, X),
-                                       file_name=joinpath(root, "output", "matrix_completion_movielens_$(fraction)_$(seed).csv"))
+                                       file_name=joinpath(root, "output", "matrix_completion_movielens_$(fraction)_$(seed)$(suffix).csv"))
 
     println("final f=$(S.f(x))  training RMSE=$(rmse(S.P, x))  outer iterations=$(length(history))")
 end

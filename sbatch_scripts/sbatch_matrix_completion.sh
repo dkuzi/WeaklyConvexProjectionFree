@@ -29,4 +29,4 @@
 # For more values, check "man sbatch"
 #SBATCH --mail-type=FAIL
 
-julia --project src/matrix_completion.jl $1 $2 $3 
+julia --project src/matrix_completion.jl $1 $2 $3 $4 $5 
