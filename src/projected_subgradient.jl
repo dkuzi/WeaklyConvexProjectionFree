@@ -19,7 +19,9 @@ Stops when f(x) - f_star ≤ `primal_tol` (only with `f_star`), when g_t = 0, af
 or after `time_limit` seconds.
 
 Returns `(x, history)` with `x` the iterate with the smallest objective value.
-If `file_name` (full path) is given, one CSV row is written per iteration (plus row 0 for x0).
+If `file_name` (full path) is given, one CSV row is written per iteration (plus row 0 for x0). For cheap
+iterations, `log_every = k > 1` keeps (in the CSV and in `history`) only the first 100 iterations, every k-th one
+and the last one; the column `best_objective` still accounts for all iterations.
 """
 function projected_subgradient(f, grad_f!, x0, project;
                                radius=nothing,             # if given, project(y, radius) is called
@@ -31,6 +33,7 @@ function projected_subgradient(f, grad_f!, x0, project;
                                time_limit=Inf,             # wall-clock limit in seconds
                                dist_to_solution=nothing,   # x -> distance of x to the solution set (logging only)
                                file_name=nothing,          # full path of the CSV log file
+                               log_every=1,                # after iteration 100, log every k-th iteration only
                                verbose=false,
                                print_every=100)
     t_start = time()
@@ -50,17 +53,24 @@ function projected_subgradient(f, grad_f!, x0, project;
     if file_name !== nothing
         mkpath(dirname(file_name))
         io = open(file_name, "w")
-        println(io, "iter,objective,primal_gap,step,step_size,dist_to_solution,time")
+        println(io, "iter,objective,primal_gap,step,step_size,dist_to_solution,time,best_objective")
     end
     function log_row(t, fx, step, alpha, x)
         io === nothing && return
         r6(v) = round(v; digits=6)
-        println(io, join((t, r6(fx), r6(gap(fx)), r6(step), alpha, r6(dist(x)), r6(time() - t_start)), ","))
+        println(io, join((t, r6(fx), r6(gap(fx)), r6(step), alpha, r6(dist(x)), r6(time() - t_start), r6(f_best)), ","))
         flush(io)                              # keep partial results if the job is killed
     end
 
     t = 0
     status = :max_iter
+    logged = 0                                 # last iteration that was logged
+    step, alpha = NaN, NaN
+    function record()
+        push!(history, (iter=t, objective=fx, gap=gap(fx), step=step, step_size=alpha, time=time() - t_start))
+        log_row(t, fx, step, alpha, x)
+        logged = t
+    end
     try
         log_row(0, fx, NaN, NaN, x)
         while true
@@ -94,10 +104,10 @@ function projected_subgradient(f, grad_f!, x0, project;
                 x_best .= x
             end
 
-            push!(history, (iter=t, objective=fx, gap=gap(fx), step=step, step_size=alpha, time=time() - t_start))
-            log_row(t, fx, step, alpha, x)
+            (t <= 100 || t % log_every == 0) && record()
             verbose && t % print_every == 0 && println("t=$t  f=$fx  gap=$(gap(fx))  step=$step")
         end
+        logged < t && record()
     finally
         io === nothing || close(io)
     end
