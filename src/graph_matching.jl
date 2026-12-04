@@ -140,7 +140,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
 
     if S.f_star !== nothing     # exact instance: staged PPA on the primal gap
         x, history = proximal_point_staged(S.f, S.grad_f!, S.x0, S.rho, S.lmo, S.R, S.G;
-                                           f_star=S.f_star, primal_tol=1e-1 * S.f(S.x0), common...)
+                                           f_star=S.f_star, primal_tol=1e-2 * S.f(S.x0), common...)
     else                        # unknown optimal value: PPA stopping on the step length
         # epsilon sets the inner accuracy σ = λε²/16 (λ = 1/(2ρ)). The default 1e-2 gives σ ≈ 1e-8, which is
         # out of reach, so choose epsilon such that σ is 2% of f(x0).
