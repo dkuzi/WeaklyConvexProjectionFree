@@ -1,6 +1,6 @@
-time = 36000
+time = 3600
 instances = ["bur26a", "esc64a", "lipa50a", "sko100a", "tho150"]
-noises = [0.0]
+noises = [0.0, 0.01, 0.05, 0.1]
 seeds = [0, 50, 99]
 
 for instance in instances

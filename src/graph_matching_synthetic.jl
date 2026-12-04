@@ -1,22 +1,25 @@
-# Robust graph matching (quadratic assignment) over the Birkhoff polytope:
+# Robust graph matching over the Birkhoff polytope, penalized commutator relaxation:
 #
-#     min_{P ∈ B_n}  f(P) = Σ_{(i,j) ∈ Ω} |A_ij - (P B Pᵀ)_ij|,      B_n = {P ≥ 0, P1 = 1, Pᵀ1 = 1}.
+#     min_{P ∈ B_n}  f(P) = ‖A P - P B‖₁ (entrywise)  -  μ ‖P‖_F²,      B_n = {P ≥ 0, P1 = 1, Pᵀ1 = 1},  μ > 0.
 #
-# ℓ1 (convex) of a quadratic map: weakly convex and nonconvex. Ω is all entries by default.
+# At a permutation the first term equals ‖A - P B Pᵀ‖₁ and the second is the constant -μn. f is 2μ-weakly convex.
+# (The formulation min ‖A - P B Pᵀ‖₁ is in graph_matching_quadratic.jl.)
 #
 # Run from the project root:
-#     julia --project=. src/graph_matching_synthetic.jl [time_limit_in_seconds] [n] [noise] [seed]
+#     julia --project=. src/graph_matching_synthetic.jl [time_limit_in_seconds] [n] [noise] [seed] [mu]
 
 using WeaklyConvexProjectionFree
 using FrankWolfe
 using LinearAlgebra
 using StableRNGs
 
+const DEFAULT_MU = 0.1
+
 struct GraphMatching
     n::Int
     A::Matrix{Float64}          # A - shift
     B::Matrix{Float64}          # B - shift
-    mask::BitMatrix             # observed entries Ω of A
+    mask::BitMatrix             # observed entries Ω of A (used by graph_matching_quadratic.jl only)
     shift::Float64
     Pstar::Union{Nothing,Matrix{Float64}}    # planted permutation (synthetic instances only)
 end
@@ -24,9 +27,8 @@ end
 """
     GraphMatching(A, B; mask=trues(size(A)), shift=mean of B, Pstar=nothing)
 
-Both matrices are shifted by the same constant. On the Birkhoff polytope P11ᵀPᵀ = 11ᵀ, so
-A - P B Pᵀ and hence f are unchanged there, but ‖B - shift‖₂ (and with it ρ and G) is much smaller
-for adjacency matrices. Use `shift=0` for the unshifted formulation.
+Both matrices are shifted by the same constant. On the Birkhoff polytope 11ᵀP = P11ᵀ = 11ᵀ, so AP - PB and
+A - P B Pᵀ are unchanged there, but ‖B - shift‖₂ (and with it G) is much smaller for adjacency matrices.
 """
 function GraphMatching(A, B; mask=trues(size(A)), shift=sum(B) / length(B), Pstar=nothing)
     n = size(A, 1)
@@ -58,38 +60,33 @@ function random_instance(n; density=0.3, noise=0.05, seed=0)
 end
 
 """
-    oracles(P) -> (f, grad_f!)
+    oracles(P; mu=DEFAULT_MU) -> (f, grad_f!)
 
-Objective and subgradient oracle: with S = sign(X B Xᵀ - A) on Ω (0 elsewhere), g = S X Bᵀ + Sᵀ X B.
-Both are valid for any n×n matrix X (also outside the polytope).
+Objective and subgradient oracle: with S = sign(A X - X B), g = Aᵀ S - S Bᵀ - 2μ X. Valid for any n×n matrix X.
 """
-function oracles(P::GraphMatching)
-    A, B, mask = P.A, P.B, P.mask
-    f(X) = sum(abs, (X * B * X' .- A) .* mask)
+function oracles(P::GraphMatching; mu=DEFAULT_MU)
+    A, B = P.A, P.B
+    f(X) = sum(abs, A * X .- X * B) - mu * sum(abs2, X)
     function grad_f!(G, X)
-        XB  = X * B
-        XBt = X * B'
-        S = sign.(XB * X' .- A) .* mask
-        mul!(G, S, XBt)
-        mul!(G, S', XB, 1.0, 1.0)
+        S = sign.(A * X .- X * B)
+        mul!(G, A', S)
+        mul!(G, S, B', -1.0, 1.0)
+        G .-= (2 * mu) .* X
         return G
     end
     return f, grad_f!
 end
 
 """
-    problem_constants(P) -> (rho, R, G)
+    problem_constants(P; mu=DEFAULT_MU) -> (rho, R, G)
 
-- rho = 2 √|Ω| ‖B‖₂ : f = ‖·‖₁ ∘ c with c(X + H) = c(X) + c'(X)H + H B Hᵀ (up to sign), and for every sign
-  matrix S supported on Ω:  |⟨S, H B Hᵀ⟩| ≤ ‖S‖₂ ‖B‖₂ ‖H‖_F² ≤ √|Ω| ‖B‖₂ ‖H‖_F².
-- R = √(2n)         : Frobenius diameter of B_n, so B_n ⊂ B(x_t, R) for every x_t ∈ B_n.
-- G = 2 √|Ω| ‖B‖₂ (1 + R) : bound on ‖subgradient‖_F = ‖S X Bᵀ + Sᵀ X B‖_F on the balls B(x_t, R), where
-  ‖X‖₂ ≤ 1 + R. (On B_n itself ‖X‖₂ = 1.)
+- rho = 2μ    : the ℓ1 term is convex and -μ‖X‖² is 2μ-weakly convex.
+- R = √(2n)   : Frobenius diameter of B_n, so B_n ⊂ B(x_t, R) for every x_t ∈ B_n.
+- G = n (‖A‖₂ + ‖B‖₂) + 2μ (√n + R) : bound on ‖subgradient‖_F on the balls B(x_t, R), where ‖X‖_F ≤ √n + R.
 """
-function problem_constants(P::GraphMatching)
-    c = sqrt(count(P.mask)) * opnorm(P.B)
+function problem_constants(P::GraphMatching; mu=DEFAULT_MU)
     R = sqrt(2 * P.n)
-    return 2c, R, 2c * (1 + R)
+    return 2 * mu, R, P.n * (opnorm(P.A) + opnorm(P.B)) + 2 * mu * (sqrt(P.n) + R)
 end
 
 """
@@ -107,25 +104,38 @@ Share of vertices that the rounded X matches like Pstar (synthetic instances onl
 matching_accuracy(P::GraphMatching, X) = dot(round_to_permutation(X), P.Pstar) / P.n
 
 """
-    setup_graph_matching(P::GraphMatching)
+    edge_mismatch(P, X)
 
-Everything needed by `proximal_point` / `proximal_point_staged`. x0 is the vertex (permutation
-matrix) returned by the LMO for the zero direction. (The barycenter 11ᵀ/n is avoided: it is stationary if
-B has constant row and column sums.)
-f ≥ 0, so `f_star = 0` if the planted permutation fits exactly; otherwise the optimal value is unknown
-(`f_star = nothing`, and f(Pstar) is only an upper bound).
+‖A - Q B Qᵀ‖₁ on Ω for the permutation Q obtained by rounding X: matching quality, independent of μ.
 """
-function setup_graph_matching(P::GraphMatching)
-    f, grad_f! = oracles(P)
-    lmo = FrankWolfe.BirkhoffPolytopeLMO()
-    rho, R, G = problem_constants(P)
-    x0 = Matrix(FrankWolfe.compute_extreme_point(lmo, zeros(P.n, P.n)))
-    f_star = P.Pstar !== nothing && f(P.Pstar) <= 1e-8 ? 0.0 : nothing
-    dist_to_solution = P.Pstar === nothing ? nothing : X -> norm(X - P.Pstar)
-    return (; P, f, grad_f!, lmo, x0, rho, R, G, f_star, dist_to_solution)
+function edge_mismatch(P::GraphMatching, X)
+    Q = round_to_permutation(X)
+    return sum(abs, (Q * P.B * Q' .- P.A) .* P.mask)
 end
 
-setup_graph_matching(n::Integer; kwargs...) = setup_graph_matching(random_instance(n; kwargs...))
+"""
+    setup_graph_matching(P::GraphMatching; mu=DEFAULT_MU)
+
+Everything needed by `proximal_point` / `proximal_point_staged`. x0 is the vertex (permutation matrix) returned by
+the LMO for the zero direction.
+f ≥ -μ‖P‖² ≥ -μn =: f_lower on B_n. A planted permutation that fits exactly attains it, so then `f_star = -μn`;
+otherwise the optimal value is unknown (`f_star = nothing`). Relative targets should use the gap f(x0) - f_lower.
+"""
+function setup_graph_matching(P::GraphMatching; mu=DEFAULT_MU)
+    mu > 0 || throw(ArgumentError("mu must be positive"))
+    all(P.mask) || throw(ArgumentError("the commutator formulation uses all entries"))
+    f, grad_f! = oracles(P; mu=mu)
+    lmo = FrankWolfe.BirkhoffPolytopeLMO()
+    rho, R, G = problem_constants(P; mu=mu)
+    x0 = Matrix(FrankWolfe.compute_extreme_point(lmo, zeros(P.n, P.n)))
+    f_lower = -mu * P.n
+    exact = P.Pstar !== nothing && sum(abs, P.A * P.Pstar .- P.Pstar * P.B) <= 1e-8
+    f_star = exact ? f_lower : nothing
+    dist_to_solution = P.Pstar === nothing ? nothing : X -> norm(X - P.Pstar)
+    return (; P, mu, f, grad_f!, lmo, x0, rho, R, G, f_lower, f_star, dist_to_solution)
+end
+
+setup_graph_matching(n::Integer; mu=DEFAULT_MU, kwargs...) = setup_graph_matching(random_instance(n; kwargs...); mu=mu)
 
 # ---------------------------------------------------------------------------------------------------
 if abspath(PROGRAM_FILE) == @__FILE__
@@ -134,21 +144,23 @@ if abspath(PROGRAM_FILE) == @__FILE__
     noise      = length(ARGS) < 3 ? 0.0 : parse(Float64, ARGS[3])
     seed       = length(ARGS) < 4 ? 0 : parse(Int, ARGS[4])
 
-    S = setup_graph_matching(n; noise=noise, seed=seed)
-    println("n=$n  noise=$noise  rho=$(S.rho)  R=$(S.R)  G=$(S.G)  f(x0)=$(S.f(S.x0))  f(Pstar)=$(S.f(S.P.Pstar))")
-    file = joinpath(@__DIR__, "..", "output", "graph_matching_$(n)_$(noise)_$(seed).csv")
+    mu         = length(ARGS) < 5 ? DEFAULT_MU : parse(Float64, ARGS[5])
+
+    S = setup_graph_matching(n; noise=noise, seed=seed, mu=mu)
+    println("n=$n  noise=$noise  rho=$(S.rho)  R=$(S.R)  G=$(S.G)  f(x0)=$(S.f(S.x0))  f(Pstar)=$(S.f(S.P.Pstar))  mu=$mu")
+    file = joinpath(@__DIR__, "..", "output", "graph_matching_$(n)_$(noise)_$(seed)_mu$(mu).csv")
     common = (time_limit=time_limit, inner_check_every=100, verbose=true,
               dist_to_solution=S.dist_to_solution, file_name=file)
 
     if S.f_star !== nothing     # exact instance: staged PPA on the primal gap
         x, history = proximal_point_staged(S.f, S.grad_f!, S.x0, S.rho, S.lmo, S.R, S.G;
-                                           f_star=S.f_star, primal_tol=1e-2 * S.f(S.x0), common...)
+                                           f_star=S.f_star, primal_tol=1e-2 * (S.f(S.x0) - S.f_lower), common...)
     else                        # unknown optimal value: PPA stopping on the step length
         # epsilon sets the inner accuracy σ = λε²/16 (λ = 1/(2ρ)). The default 1e-2 gives σ ≈ 1e-8, which is
-        # out of reach, so choose epsilon such that σ is 2% of f(x0).
-        epsilon = sqrt(16 * 0.02 * S.f(S.x0) * 2 * S.rho)
+        # out of reach, so choose epsilon such that σ is 2% of f(x0) - f_lower.
+        epsilon = sqrt(16 * 0.02 * (S.f(S.x0) - S.f_lower) * 2 * S.rho)
         x, history = proximal_point(S.f, S.grad_f!, S.x0, S.rho, S.lmo, S.R, S.G; epsilon=epsilon, common...)
     end
 
-    println("final f=$(S.f(x))  f(rounded)=$(S.f(round_to_permutation(x)))  accuracy=$(matching_accuracy(S.P, x))  outer iterations=$(length(history))")
+    println("final f=$(S.f(x))  edge mismatch (rounded)=$(edge_mismatch(S.P, x))  accuracy=$(matching_accuracy(S.P, x))  outer iterations=$(length(history))")
 end
