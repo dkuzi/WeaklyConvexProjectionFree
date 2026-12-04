@@ -1,5 +1,5 @@
 time = 36000
-fractions = [0.1, 0.3, 0.5, 0.7, 1.0]
+fractions = [0.01, 0.1, 0.3, 0.5, 1.0]
 seeds = [0, 50, 99]
 
 for frac in fractions
