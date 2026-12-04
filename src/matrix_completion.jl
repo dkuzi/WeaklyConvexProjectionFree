@@ -246,7 +246,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     # (one SVD each), and the inner solver can only stop at a check.
     x, history = proximal_point_staged(S.f, S.grad_f!, S.x0, S.rho, S.lmo, S.R, S.G;
                                        f_star=S.f_star, primal_tol=1e-2 * S.f(S.x0),
-                                       time_limit=time_limit, inner_check_every=100, verbose=true,
+                                       time_limit=time_limit, inner_check_every=10, verbose=true,
                                        # not a distance: logs the training RMSE in the CSV column "dist_to_solution"
                                        dist_to_solution=X -> rmse(S.P, X),
                                        file_name=joinpath(root, "output", "matrix_completion_movielens_$(fraction)_$(seed)$(suffix).csv"))

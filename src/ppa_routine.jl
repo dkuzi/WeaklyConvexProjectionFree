@@ -15,7 +15,9 @@ Stopping criteria (whichever comes first):
 Returns `(x, history)`. Without `f_star`, `x = x_t̂` with t̂ ∈ argmin_t ‖x_{t+1} - x_t‖ (Algorithm 3);
 with `f_star`, `x` is the iterate with the smallest primal gap (the one meeting `primal_tol`, if reached).
 
-If `file_name` (full path) is given, one CSV row is written per outer iteration (plus row 0 for x0).
+If `file_name` (full path) is given, one CSV row is written at every stopping check of the inner solver, i.e. every
+`inner_check_every` inner iterations and at the end of each inner solve (plus row 0 for x0). The row describes the
+point the inner solver would return if it stopped there; `inner_iters_total` and the LMO counts are cumulative.
 """
 function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
                         lambda=1 / (2 * rho),       # prox parameter, λ ∈ (0, 1/ρ)
@@ -54,17 +56,20 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
     total_lmo   = 0                            # cumulative LMO calls (dual block + certificate)
     total_cert  = 0                            # cumulative LMO calls made by the certificate only
 
-    # CSV log: one row per outer iteration, plus row 0 for x0
+    # CSV log: one row per stopping check of the inner solver, plus row 0 for x0
     io = nothing
     if file_name !== nothing
         mkpath(dirname(file_name))
         io = open(file_name, "w")
-        println(io, "outer,primal_gap,step,inner_iters_total,lmo_calls_total,cert_lmo_calls_total,dist_to_solution,time")
+        println(io, "outer,primal_gap,step,inner_iters_total,lmo_calls_total,cert_lmo_calls_total,dist_to_solution,time,inner_iter,inner_lb,inner_ub,inner_gap")
     end
-    function log_row(t, g, step, x)
+    # `state` is the inner solver's state at a stopping check; the totals only contain finished inner solves
+    function log_row(t, g, step, x, state=(iter=0, lmo_calls=0, cert_lmo_calls=0, lb=NaN, ub=NaN))
         io === nothing && return
         r6(v) = round(v; digits=6)
-        println(io, join((t, r6(g), r6(step), total_inner, total_lmo, total_cert, r6(dist(x)), r6(time() - t_start)), ","))
+        println(io, join((t, r6(g), r6(step), total_inner + state.iter, total_lmo + state.lmo_calls,
+                          total_cert + state.cert_lmo_calls, r6(dist(x)), r6(time() - t_start),
+                          state.iter, r6(state.lb), r6(state.ub), r6(state.ub - state.lb)), ","))
         flush(io)                              # keep partial results if the job is killed
     end
 
@@ -90,9 +95,11 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
                 storage .+= (z .- xc) ./ lambda
                 return storage
             end
+            log_check = io === nothing ? nothing :
+                        state -> log_row(t + 1, gap(state.x), norm(state.x - xc), state.x, state)
             xk, stats = asgari_strongly_convex(prox_func, prox_grad!, lmo, xc, mu, R, L;
                                                tol=sigma, check_every=inner_check_every,
-                                               time_limit=remaining)
+                                               time_limit=remaining, callback=log_check)
             t += 1
             step = norm(xk - xc)
             if step < best_step
@@ -110,7 +117,6 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
             push!(history, (outer=t, gap=g, step=step, inner_iters=stats.iters, inner_gap=stats.gap,
                             inner_iters_total=total_inner, lmo_calls_total=total_lmo,
                             cert_lmo_calls_total=total_cert, time=time() - t_start))
-            log_row(t, g, step, xk)
             verbose && println("t=$t  step=$step  gap=$g  inner_iters=$(stats.iters)")
 
             if !use_gap && step <= min_step_tol
@@ -146,7 +152,9 @@ Stops when f(x) - f_star ≤ `primal_tol`, after the final stage's budget, after
 `time_limit` seconds (the remaining time is passed on to the inner solver).
 
 Returns `(x, history)` with `x` the iterate with the smallest primal gap.
-If `file_name` (full path) is given, one CSV row is written per outer iteration (plus row 0 for x0).
+If `file_name` (full path) is given, one CSV row is written at every stopping check of the inner solver, i.e. every
+`inner_check_every` inner iterations and at the end of each inner solve (plus row 0 for x0). The row describes the
+point the inner solver would return if it stopped there; `inner_iters_total` and the LMO counts are cumulative.
 """
 function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
                                f_star,                     # known optimal value (required)
@@ -184,18 +192,21 @@ function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
     total_lmo   = 0                            # cumulative LMO calls (dual block + certificate)
     total_cert  = 0                            # cumulative LMO calls made by the certificate only
 
-    # CSV log: one row per outer iteration, plus row 0 for x0
+    # CSV log: one row per stopping check of the inner solver, plus row 0 for x0
     io = nothing
     if file_name !== nothing
         mkpath(dirname(file_name))
         io = open(file_name, "w")
-        println(io, "stage,outer,eps_p,primal_gap,step,inner_iters_total,lmo_calls_total,cert_lmo_calls_total,dist_to_solution,time")
+        println(io, "stage,outer,eps_p,primal_gap,step,inner_iters_total,lmo_calls_total,cert_lmo_calls_total,dist_to_solution,time,inner_iter,inner_lb,inner_ub,inner_gap")
     end
-    function log_row(stage, outer, eps_p, g, step, x)
+    # `state` is the inner solver's state at a stopping check; the totals only contain finished inner solves
+    function log_row(stage, outer, eps_p, g, step, x, state=(iter=0, lmo_calls=0, cert_lmo_calls=0, lb=NaN, ub=NaN))
         io === nothing && return
         r6(v) = round(v; digits=6)
-        println(io, join((stage, outer, r6(eps_p), r6(g), r6(step), total_inner, total_lmo, total_cert,
-                          r6(dist(x)), r6(time() - t_start)), ","))
+        println(io, join((stage, outer, r6(eps_p), r6(g), r6(step), total_inner + state.iter,
+                          total_lmo + state.lmo_calls, total_cert + state.cert_lmo_calls,
+                          r6(dist(x)), r6(time() - t_start),
+                          state.iter, r6(state.lb), r6(state.ub), r6(state.ub - state.lb)), ","))
         flush(io)                              # keep partial results if the job is killed
     end
 
@@ -227,9 +238,11 @@ function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
                     storage .+= (z .- xc) ./ lambda
                     return storage
                 end
+                log_check = io === nothing ? nothing :
+                            state -> log_row(stage, total + 1, eps_p, gap(state.x), norm(state.x - xc), state.x, state)
                 xk, stats = asgari_strongly_convex(prox_func, prox_grad!, lmo, xc, mu, R, L;
                                                    tol=delta, check_every=inner_check_every,
-                                                   time_limit=remaining)
+                                                   time_limit=remaining, callback=log_check)
                 k += 1; total += 1
                 step = norm(xk - xc)
                 g = gap(xk)
@@ -244,7 +257,6 @@ function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
                                 inner_iters=stats.iters, inner_gap=stats.gap,
                                 inner_iters_total=total_inner, lmo_calls_total=total_lmo,
                                 cert_lmo_calls_total=total_cert, time=time() - t_start))
-                log_row(stage, total, eps_p, g, step, xk)
             end
 
             # done: final target reached, final stage's budget spent, or iteration / time cap hit

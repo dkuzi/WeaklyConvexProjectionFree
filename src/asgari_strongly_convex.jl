@@ -9,10 +9,15 @@
     `time_limit` (seconds) is checked at the start of every iteration. If it is reached, the iterates computed so far
     are evaluated once more (unless the last iteration already was) and the best point found is returned,
     with `timed_out = true` in the returned stats.
+
+    `callback(state)` (optional) is called after every evaluation of the stopping check, including the final one
+    after a time-out, with `state = (iter, lmo_calls, cert_lmo_calls, lb, ub, x)`: the counters so far, the best
+    lower / upper bound and the point `x` attaining `ub`. `x` is a work array: do not modify or keep it.
 """
 function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
                                 maxiter=0, tol=1e-2, check_every=1, verbose=false,
-                                time_limit=Inf)   # wall-clock limit in seconds, checked at the start of each iteration
+                                time_limit=Inf,   # wall-clock limit in seconds, checked at the start of each iteration
+                callback=nothing) # called at every stopping check, see above
     t_start = time()
     if maxiter == 0 && tol > 0
         maxiter = ceil(Int, 16 * G^2 / (mu * tol))
@@ -89,6 +94,8 @@ function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
                 best_x .= xbar
             end
             verbose && println("t=$t  ub=$best_ub  lb=$best_lb  gap=$(best_ub - best_lb)")
+            callback === nothing || callback((iter=t, lmo_calls=lmo_calls, cert_lmo_calls=cert_lmo_calls,
+                                              lb=best_lb, ub=best_ub, x=best_x))
             best_ub - best_lb <= tol && break
         end
 
@@ -111,6 +118,8 @@ function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
             best_ub = ub
             best_x .= xbar
         end
+        callback === nothing || callback((iter=t - 1, lmo_calls=lmo_calls, cert_lmo_calls=cert_lmo_calls,
+                                          lb=best_lb, ub=best_ub, x=best_x))
     end
     verbose && timed_out && println("time limit of $(time_limit) s reached after $(t - 1) iterations")
 
