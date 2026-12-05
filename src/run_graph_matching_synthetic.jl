@@ -6,7 +6,7 @@ seeds = [0, 50, 99]
 for n in ns
     for noise in noises
         for seed in seeds
-            run(`sbatch --job-name="graph_matching_$(n)_$(noise)_$(seed)" sbatch_scripts/sbatch_graph_matching_synthetic.sh $time $n $noise $seed`)
+            run(`sbatch --job-name="graph_matching_$(n)_$(noise)_$(seed)" sbatch_scripts/sbatch_graph_matching_synthetic.sh $time $n $noise $seed 0.1`)
         end
     end
 end
