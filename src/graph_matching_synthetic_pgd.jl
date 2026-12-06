@@ -23,7 +23,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     x, history = projected_subgradient(S.f, S.grad_f!, S.x0, project_birkhoff;
                                        f_star=S.f_star, primal_tol=1e-2 * (S.f(S.x0) - S.f_lower), alpha0=1.0,
                                        max_iter=typemax(Int), time_limit=time_limit, verbose=true, print_every=10_000,
-                                       log_every=1000, dist_to_solution=S.dist_to_solution, file_name=file)
+                                       log_every=100, dist_to_solution=S.dist_to_solution, file_name=file)
 
     println("final f=$(S.f(x))  edge mismatch (rounded)=$(edge_mismatch(S.P, x))  accuracy=$(matching_accuracy(S.P, x))")
 end

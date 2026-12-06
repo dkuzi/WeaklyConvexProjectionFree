@@ -6,7 +6,7 @@ seeds = [0, 50, 99]
 for instance in instances
     for noise in noises
         for seed in seeds
-            run(`sbatch --job-name="graph_matching_$(instance)_$(seed)" sbatch_scripts/sbatch_graph_matching.sh $time $instance $noise $seed B 0.1`)
+            run(`sbatch --job-name="graph_matching_$(instance)_$(seed)_$(noise)" sbatch_scripts/sbatch_graph_matching.sh $time $instance $noise $seed B 0.1`)
         end
     end
 end
