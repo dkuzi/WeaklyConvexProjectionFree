@@ -13,6 +13,7 @@
     `callback(state)` (optional) is called after every evaluation of the stopping check, including the final one
     after a time-out, with `state = (iter, lmo_calls, cert_lmo_calls, lb, ub, x)`: the counters so far, the best
     lower / upper bound and the point `x` attaining `ub`. `x` is a work array: do not modify or keep it.
+    If the callback returns `true` at a regular check, the solver stops there.
 """
 function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
                                 maxiter=0, tol=1e-2, check_every=1, verbose=false,
@@ -94,9 +95,10 @@ function asgari_strongly_convex(f, grad!, lmo, x0, mu, R, G;
                 best_x .= xbar
             end
             verbose && println("t=$t  ub=$best_ub  lb=$best_lb  gap=$(best_ub - best_lb)")
-            callback === nothing || callback((iter=t, lmo_calls=lmo_calls, cert_lmo_calls=cert_lmo_calls,
-                                              lb=best_lb, ub=best_ub, x=best_x))
-            best_ub - best_lb <= tol && break
+            stop = callback === nothing ? false :
+                   callback((iter=t, lmo_calls=lmo_calls, cert_lmo_calls=cert_lmo_calls,
+                             lb=best_lb, ub=best_ub, x=best_x))
+            (best_ub - best_lb <= tol || stop === true) && break
         end
 
         # ---- primal step ----

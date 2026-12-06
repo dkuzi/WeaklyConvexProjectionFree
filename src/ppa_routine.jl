@@ -9,22 +9,40 @@ where each prox subproblem (μ-strongly convex) is solved by `asgari_strongly_co
 
 Stopping criteria (whichever comes first):
 - if `f_star` is given:  f(x_{t+1}) - f_star ≤ `primal_tol`;  otherwise:  ‖x_{t+1} - x_t‖ ≤ `min_step_tol`,
+- if `stationarity_tol` is given: the certified stationarity bound (below) is ≤ `stationarity_tol`. It is checked at
+  every stopping check of the inner solver. The step criterion is then off unless `min_step_tol` is given too,
 - `max_iter` outer iterations (T in the algorithm),
 - `time_limit` seconds of wall-clock time (the remaining time is passed on to the inner solver).
 
-Returns `(x, history)`. Without `f_star`, `x = x_t̂` with t̂ ∈ argmin_t ‖x_{t+1} - x_t‖ (Algorithm 3);
-with `f_star`, `x` is the iterate with the smallest primal gap (the one meeting `primal_tol`, if reached).
+Stationarity bound: with x* the exact prox point of the center x_t, ‖x_t - x*‖ / λ is the gradient norm of the
+Moreau envelope at x_t. With F the μ-strongly convex subproblem, F(x_t) = f(x_t), and the inner solver's bounds
+lb ≤ F(x*), ub = F(x̃),
+
+    ‖x_t - x*‖ ≤ min( √(2 (f(x_t) - lb) / μ),  ‖x̃ - x_t‖ + √(2 (ub - lb) / μ) ).
+
+The bound divided by λ certifies the center x_t (not x̃). It requires `rho` to be a valid weak-convexity modulus.
+
+Returns `(x, history)`:
+- with `f_star`: the iterate with the smallest primal gap (the one meeting `primal_tol`, if reached),
+- if stopped by `stationarity_tol`: the certified center x_t,
+- otherwise, by `return_point`: `:best_objective` (default) is the point with the smallest objective value seen at any
+  stopping check; `:algorithm3` is x_t̂ with t̂ ∈ argmin_t ‖x_{t+1} - x_t‖.
 
 If `file_name` (full path) is given, one CSV row is written at every stopping check of the inner solver, i.e. every
 `inner_check_every` inner iterations and at the end of each inner solve (plus row 0 for x0). The row describes the
 point the inner solver would return if it stopped there; `inner_iters_total` and the LMO counts are cumulative.
+`objective` is f at that point, `best_objective` the smallest value so far, and `stationarity_bound` the certified
+bound for the current prox center.
 """
 function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
                         lambda=1 / (2 * rho),       # prox parameter, λ ∈ (0, 1/ρ)
                         epsilon=1e-2,               # target accuracy ε, sets the inner accuracy σ
                         f_star=nothing,             # known optimal value; if given, the primal gap is the stopping criterion
                         primal_tol=1e-4,            # stop if f(x) - f_star ≤ primal_tol   (only with f_star)
-                        min_step_tol=1e-4,          # stop if ‖x_{t+1} - x_t‖ ≤ min_step_tol (only without f_star)
+                        stationarity_tol=nothing,   # stop if the certified stationarity bound is ≤ this value
+                        min_step_tol=stationarity_tol === nothing ? 1e-4 : -Inf,
+                                                    # stop if ‖x_{t+1} - x_t‖ ≤ min_step_tol (only without f_star)
+                        return_point=:best_objective,   # or :algorithm3 (only without f_star)
                         max_iter=typemax(Int),      # maximum number of outer iterations T
                         time_limit=Inf,             # wall-clock limit in seconds
                         inner_check_every=100,
@@ -32,6 +50,8 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
                         file_name=nothing,          # full path of the CSV log file
                         verbose=false)
     0 < lambda < 1 / rho || throw(ArgumentError("lambda must lie in (0, 1/rho)"))
+    return_point in (:best_objective, :algorithm3) ||
+        throw(ArgumentError("return_point must be :best_objective or :algorithm3"))
     t_start  = time()
     deadline = t_start + time_limit
 
@@ -50,6 +70,10 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
     x_best    = copy(xk)                                   # iterate with the smallest primal gap (only with f_star)
     best_gap  = g
 
+    f_best      = f(xk)                                    # smallest objective seen at any stopping check
+    x_fbest     = copy(xk)
+    x_certified = nothing                                  # prox center meeting stationarity_tol
+
     history     = NamedTuple[]
     t           = 0
     total_inner = 0                            # cumulative inner iterations
@@ -61,22 +85,22 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
     if file_name !== nothing
         mkpath(dirname(file_name))
         io = open(file_name, "w")
-        println(io, "outer,primal_gap,step,inner_iters_total,lmo_calls_total,cert_lmo_calls_total,dist_to_solution,time,inner_iter,inner_lb,inner_ub,inner_gap")
+        println(io, "outer,primal_gap,step,inner_iters_total,lmo_calls_total,cert_lmo_calls_total,dist_to_solution,time,inner_iter,inner_lb,inner_ub,inner_gap,objective,best_objective,stationarity_bound")
     end
     # `state` is the inner solver's state at a stopping check; the totals only contain finished inner solves
-    function log_row(t, g, step, x, state=(iter=0, lmo_calls=0, cert_lmo_calls=0, lb=NaN, ub=NaN))
+    function log_row(t, g, step, x, fx, bound, state=(iter=0, lmo_calls=0, cert_lmo_calls=0, lb=NaN, ub=NaN))
         io === nothing && return
         r6(v) = round(v; digits=6)
         println(io, join((t, r6(g), r6(step), total_inner + state.iter, total_lmo + state.lmo_calls,
                           total_cert + state.cert_lmo_calls, r6(dist(x)), r6(time() - t_start),
-                          state.iter, r6(state.lb), r6(state.ub), r6(state.ub - state.lb)), ","))
+                          state.iter, r6(state.lb), r6(state.ub), r6(state.ub - state.lb), r6(fx), r6(f_best), r6(bound)), ","))
         flush(io)                              # keep partial results if the job is killed
     end
 
     verbose && println("IPPA: lambda=$lambda  mu=$mu  sigma=$sigma  stopping on $(use_gap ? "primal gap" : "step length")")
     status = :max_iter
     try
-        log_row(0, g, NaN, xk)
+        log_row(0, g, NaN, xk, f_best, NaN)
         while t < max_iter
             if use_gap && g <= primal_tol
                 status = :primal_gap
@@ -95,11 +119,27 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
                 storage .+= (z .- xc) ./ lambda
                 return storage
             end
-            log_check = io === nothing ? nothing :
-                        state -> log_row(t + 1, gap(state.x), norm(state.x - xc), state.x, state)
+            fc = f(xc)
+            fx, bound = fc, NaN                              # objective and stationarity bound at the latest check
+            function check(state)
+                dist_center = norm(state.x - xc)
+                fx = state.ub - dist_center^2 / (2 * lambda)         # f(x̃), without another evaluation of f
+                if fx < f_best
+                    f_best = fx
+                    x_fbest .= state.x
+                end
+                bound = min(sqrt(2 * max(fc - state.lb, 0.0) / mu),
+                            dist_center + sqrt(2 * max(state.ub - state.lb, 0.0) / mu)) / lambda
+                log_row(t + 1, use_gap ? fx - f_star : NaN, dist_center, state.x, fx, bound, state)
+                if stationarity_tol !== nothing && bound <= stationarity_tol
+                    x_certified = xc
+                    return true                                  # stop the inner solver
+                end
+                return false
+            end
             xk, stats = asgari_strongly_convex(prox_func, prox_grad!, lmo, xc, mu, R, L;
                                                tol=sigma, check_every=inner_check_every,
-                                               time_limit=remaining, callback=log_check)
+                                               time_limit=remaining, callback=check)
             t += 1
             step = norm(xk - xc)
             if step < best_step
@@ -116,8 +156,14 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
             total_cert  += stats.cert_lmo_calls
             push!(history, (outer=t, gap=g, step=step, inner_iters=stats.iters, inner_gap=stats.gap,
                             inner_iters_total=total_inner, lmo_calls_total=total_lmo,
-                            cert_lmo_calls_total=total_cert, time=time() - t_start))
-            verbose && println("t=$t  step=$step  gap=$g  inner_iters=$(stats.iters)")
+                            cert_lmo_calls_total=total_cert, time=time() - t_start,
+                            objective=fx, best_objective=f_best, stationarity_bound=bound))
+            verbose && println("t=$t  step=$step  f=$fx  gap=$g  stationarity≤$bound  inner_iters=$(stats.iters)")
+
+            if x_certified !== nothing
+                status = :stationarity
+                break
+            end
 
             if !use_gap && step <= min_step_tol
                 status = :min_step
@@ -131,7 +177,9 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
     end
 
     verbose && println("IPPA stopped: $status after $t outer iterations, $(round(time() - t_start; digits=2)) s")
-    x_out = use_gap ? x_best : x_hat
+    x_out = use_gap ? x_best :
+            x_certified !== nothing ? x_certified :
+            return_point == :algorithm3 ? x_hat : x_fbest
     return x_out, history
 end
 
@@ -155,6 +203,8 @@ Returns `(x, history)` with `x` the iterate with the smallest primal gap.
 If `file_name` (full path) is given, one CSV row is written at every stopping check of the inner solver, i.e. every
 `inner_check_every` inner iterations and at the end of each inner solve (plus row 0 for x0). The row describes the
 point the inner solver would return if it stopped there; `inner_iters_total` and the LMO counts are cumulative.
+`objective` is f at that point, `best_objective` the smallest value so far, and `stationarity_bound` the certified
+Moreau-envelope gradient bound for the current prox center (see `proximal_point`).
 """
 function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
                                f_star,                     # known optimal value (required)
@@ -185,6 +235,8 @@ function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
     best_gap = g
     eps_p    = max(eps_p0 === nothing ? shrink * g : eps_p0, primal_tol)
 
+    f_best      = g + f_star                   # smallest objective seen at any stopping check
+
     history     = NamedTuple[]
     total       = 0
     stage       = 0
@@ -197,22 +249,23 @@ function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
     if file_name !== nothing
         mkpath(dirname(file_name))
         io = open(file_name, "w")
-        println(io, "stage,outer,eps_p,primal_gap,step,inner_iters_total,lmo_calls_total,cert_lmo_calls_total,dist_to_solution,time,inner_iter,inner_lb,inner_ub,inner_gap")
+        println(io, "stage,outer,eps_p,primal_gap,step,inner_iters_total,lmo_calls_total,cert_lmo_calls_total,dist_to_solution,time,inner_iter,inner_lb,inner_ub,inner_gap,objective,best_objective,stationarity_bound")
     end
     # `state` is the inner solver's state at a stopping check; the totals only contain finished inner solves
-    function log_row(stage, outer, eps_p, g, step, x, state=(iter=0, lmo_calls=0, cert_lmo_calls=0, lb=NaN, ub=NaN))
+    function log_row(stage, outer, eps_p, g, step, x, fx, bound,
+                     state=(iter=0, lmo_calls=0, cert_lmo_calls=0, lb=NaN, ub=NaN))
         io === nothing && return
         r6(v) = round(v; digits=6)
         println(io, join((stage, outer, r6(eps_p), r6(g), r6(step), total_inner + state.iter,
                           total_lmo + state.lmo_calls, total_cert + state.cert_lmo_calls,
                           r6(dist(x)), r6(time() - t_start),
-                          state.iter, r6(state.lb), r6(state.ub), r6(state.ub - state.lb)), ","))
+                          state.iter, r6(state.lb), r6(state.ub), r6(state.ub - state.lb), r6(fx), r6(f_best), r6(bound)), ","))
         flush(io)                              # keep partial results if the job is killed
     end
 
     status = :final_stage
     try
-        log_row(0, 0, eps_p, g, NaN, xk)
+        log_row(0, 0, eps_p, g, NaN, xk, f_best, NaN)
         while true
             stage += 1
             delta = eps_p / c                                    # inner accuracy for this stage
@@ -238,11 +291,20 @@ function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
                     storage .+= (z .- xc) ./ lambda
                     return storage
                 end
-                log_check = io === nothing ? nothing :
-                            state -> log_row(stage, total + 1, eps_p, gap(state.x), norm(state.x - xc), state.x, state)
+                fc = g + f_star                                  # f(xc)
+                fx, bound = fc, NaN
+                function check(state)
+                    dist_center = norm(state.x - xc)
+                    fx = state.ub - dist_center^2 / (2 * lambda)     # f(x̃), without another evaluation of f
+                    f_best = min(f_best, fx)
+                    bound = min(sqrt(2 * max(fc - state.lb, 0.0) / mu),
+                                dist_center + sqrt(2 * max(state.ub - state.lb, 0.0) / mu)) / lambda
+                    log_row(stage, total + 1, eps_p, fx - f_star, dist_center, state.x, fx, bound, state)
+                    return false
+                end
                 xk, stats = asgari_strongly_convex(prox_func, prox_grad!, lmo, xc, mu, R, L;
                                                    tol=delta, check_every=inner_check_every,
-                                                   time_limit=remaining, callback=log_check)
+                                                   time_limit=remaining, callback=check)
                 k += 1; total += 1
                 step = norm(xk - xc)
                 g = gap(xk)
@@ -256,7 +318,8 @@ function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
                 push!(history, (stage=stage, outer=total, eps_p=eps_p, gap=g, step=step,
                                 inner_iters=stats.iters, inner_gap=stats.gap,
                                 inner_iters_total=total_inner, lmo_calls_total=total_lmo,
-                                cert_lmo_calls_total=total_cert, time=time() - t_start))
+                                cert_lmo_calls_total=total_cert, time=time() - t_start,
+                                objective=fx, best_objective=f_best, stationarity_bound=bound))
             end
 
             # done: final target reached, final stage's budget spent, or iteration / time cap hit
