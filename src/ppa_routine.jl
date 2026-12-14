@@ -7,6 +7,14 @@ Inexact proximal point algorithm (IPPA) for a ρ-weakly convex function f over t
 
 where each prox subproblem (μ-strongly convex) is solved by `asgari_strongly_convex` to accuracy σ.
 
+`schedule` sets how accurately each subproblem is solved:
+- `:fixed` (default): to the accuracy σ given by `epsilon`; the certificate ends the inner solve as soon as it is reached.
+- `:anytime`: no target accuracy. Stage k runs exactly T_k = ⌈16 L² k / (ρ G R)⌉ blocks, L = G + 2ρR, which gives a
+  subproblem gap of at most GR/k; the certificate does not end a stage. `epsilon` is not used and the step criterion
+  is off unless `min_step_tol` is given. Requires `lambda = 1/(2ρ)`, diam(X) ≤ R and G > 0. After K completed stages
+  the output rule of `:algorithm3` picks a center with ‖∇φ_λ‖² ≤ 64 ρ G R / K, where the squared bound of stage k is
+  8 ρ² ‖x_k - x_{k-1}‖² + 16 ρ G R / k.
+
 Stopping criteria (whichever comes first):
 - if `f_star` is given:  f(x_{t+1}) - f_star ≤ `primal_tol`;  otherwise:  ‖x_{t+1} - x_t‖ ≤ `min_step_tol`,
 - if `stationarity_tol` is given: the certified stationarity bound (below) is ≤ `stationarity_tol`. It is checked at
@@ -26,7 +34,9 @@ Returns `(x, history)`:
 - with `f_star`: the iterate with the smallest primal gap (the one meeting `primal_tol`, if reached),
 - if stopped by `stationarity_tol`: the certified center x_t,
 - otherwise, by `return_point`: `:best_objective` (default) is the point with the smallest objective value seen at any
-  stopping check; `:algorithm3` is x_t̂ with t̂ ∈ argmin_t ‖x_{t+1} - x_t‖.
+  stopping check; `:algorithm3` is the output of the underlying analysis: x_t̂ with t̂ ∈ argmin_t ‖x_{t+1} - x_t‖, or,
+  for `schedule=:anytime`, the center with the smallest bound above (completed stages only; history field `anytime_bound`
+  is its square root).
 
 If `file_name` (full path) is given, one CSV row is written at every stopping check of the inner solver, i.e. every
 `inner_check_every` inner iterations and at the end of each inner solve (plus row 0 for x0). The row describes the
@@ -39,8 +49,9 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
                         epsilon=1e-2,               # target accuracy ε, sets the inner accuracy σ
                         f_star=nothing,             # known optimal value; if given, the primal gap is the stopping criterion
                         primal_tol=1e-4,            # stop if f(x) - f_star ≤ primal_tol   (only with f_star)
+                        schedule=:anytime,          # or :anytime, see above
                         stationarity_tol=nothing,   # stop if the certified stationarity bound is ≤ this value
-                        min_step_tol=stationarity_tol === nothing ? 1e-4 : -Inf,
+                        min_step_tol=stationarity_tol === nothing && schedule == :fixed ? 1e-4 : -Inf,
                                                     # stop if ‖x_{t+1} - x_t‖ ≤ min_step_tol (only without f_star)
                         return_point=:best_objective,   # or :algorithm3 (only without f_star)
                         max_iter=typemax(Int),      # maximum number of outer iterations T
@@ -52,6 +63,10 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
     0 < lambda < 1 / rho || throw(ArgumentError("lambda must lie in (0, 1/rho)"))
     return_point in (:best_objective, :algorithm3) ||
         throw(ArgumentError("return_point must be :best_objective or :algorithm3"))
+    schedule in (:fixed, :anytime) || throw(ArgumentError("schedule must be :fixed or :anytime"))
+    anytime = schedule == :anytime
+    anytime && !(lambda ≈ 1 / (2 * rho) && G > 0) &&
+        throw(ArgumentError("schedule=:anytime requires lambda = 1/(2 rho) and G > 0"))
     t_start  = time()
     deadline = t_start + time_limit
 
@@ -66,7 +81,7 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
     xk        = Array{Float64}(x0)                        # dense copy (x0 may be e.g. a RankOneMatrix)
     g         = gap(xk)
     x_hat     = copy(xk)                                   # x_t̂, t̂ ∈ argmin_t ‖x_{t+1} - x_t‖
-    best_step = Inf
+    best_step = Inf                                        # smallest step, or smallest squared anytime bound
     x_best    = copy(xk)                                   # iterate with the smallest primal gap (only with f_star)
     best_gap  = g
 
@@ -97,10 +112,14 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
         flush(io)                              # keep partial results if the job is killed
     end
 
-    verbose && println("IPPA: lambda=$lambda  mu=$mu  sigma=$sigma  stopping on $(use_gap ? "primal gap" : "step length")")
+    if verbose
+        accuracy = anytime ? "anytime schedule, T_k=$(ceil(Int, 16 * L^2 / (rho * G * R)))k" : "sigma=$sigma"
+        println("IPPA: lambda=$lambda  mu=$mu  $accuracy  stopping on $(use_gap ? "primal gap" : anytime ? "budget" : "step length")")
+    end
     status = :max_iter
     try
         log_row(0, g, NaN, xk, f_best, NaN)
+        verbose && println("t=0  step=NaN  f=$f_best  gap=$g  stationarity≤NaN  inner_iters=0")
         while t < max_iter
             if use_gap && g <= primal_tol
                 status = :primal_gap
@@ -137,13 +156,17 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
                 end
                 return false
             end
+            # anytime: exactly T_k blocks; tol = -Inf keeps the certificate from ending the stage early
+            blocks = anytime ? ceil(Int, 16 * L^2 * (t + 1) / (rho * G * R)) : 0      # 0: derived from sigma
             xk, stats = asgari_strongly_convex(prox_func, prox_grad!, lmo, xc, mu, R, L;
-                                               tol=sigma, check_every=inner_check_every,
-                                               time_limit=remaining, callback=check)
+                                               maxiter=blocks, tol=anytime ? -Inf : sigma,
+                                               check_every=inner_check_every, time_limit=remaining, callback=check)
             t += 1
             step = norm(xk - xc)
-            if step < best_step
-                best_step = step
+            # an interrupted anytime stage has no accuracy guarantee and does not enter the output rule
+            score = !anytime ? step : stats.timed_out ? Inf : 8 * rho^2 * step^2 + 16 * rho * G * R / t
+            if score < best_step
+                best_step = score
                 x_hat .= xc                                  # Algorithm 3 returns x_t̂, the prox center
             end
             g = gap(xk)
@@ -157,7 +180,8 @@ function proximal_point(f, grad_f!, x0, rho, lmo, R, G;
             push!(history, (outer=t, gap=g, step=step, inner_iters=stats.iters, inner_gap=stats.gap,
                             inner_iters_total=total_inner, lmo_calls_total=total_lmo,
                             cert_lmo_calls_total=total_cert, time=time() - t_start,
-                            objective=fx, best_objective=f_best, stationarity_bound=bound))
+                            objective=fx, best_objective=f_best, stationarity_bound=bound,
+                            anytime_bound=anytime && !stats.timed_out ? sqrt(score) : NaN))
             verbose && println("t=$t  step=$step  f=$fx  gap=$g  stationarity≤$bound  inner_iters=$(stats.iters)")
 
             if x_certified !== nothing
@@ -266,6 +290,7 @@ function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
     status = :final_stage
     try
         log_row(0, 0, eps_p, g, NaN, xk, f_best, NaN)
+        verbose && println("t=0  step=NaN  f=$f_best  gap=$g  inner_iters=0")
         while true
             stage += 1
             delta = eps_p / c                                    # inner accuracy for this stage
@@ -320,6 +345,7 @@ function proximal_point_staged(f, grad_f!, x0, rho, lmo, R, G;
                                 inner_iters_total=total_inner, lmo_calls_total=total_lmo,
                                 cert_lmo_calls_total=total_cert, time=time() - t_start,
                                 objective=fx, best_objective=f_best, stationarity_bound=bound))
+                                verbose && println("t=$total  step=$step  f=$fx  gap=$g  inner_iters=$(stats.iters)")
             end
 
             # done: final target reached, final stage's budget spent, or iteration / time cap hit

@@ -73,6 +73,7 @@ function projected_subgradient(f, grad_f!, x0, project;
     end
     try
         log_row(0, fx, NaN, NaN, x)
+        verbose && println("t=0  f=$fx  gap=$(gap(fx))  step=NaN")
         while true
             if f_star !== nothing && gap(fx) <= primal_tol
                 status = :primal_gap
