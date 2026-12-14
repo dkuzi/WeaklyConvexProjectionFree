@@ -4,10 +4,10 @@
 # Run from the project root:
 #     julia --project=. src/matrix_completion_stochastic_sfw.jl [time_limit] [fraction] [seed] [batch] [momentum] [remove_biases] [tight_tau] [step]
 #
-#   batch:    share of Ω drawn at every iteration (default 0.1); 1 gives the exact subgradient
+#   batch:    number of ratings drawn at every iteration (default 10000), or full
 #   momentum: none (default), exp (FrankWolfe.jl's increasing momentum) or a constant in [0, 1)
 #   step:     nonconvex (1/√(t+1), FrankWolfe.jl's default for this method, default) or agnostic (2/(t+2))
-# e.g.  julia --project=. src/matrix_completion_stochastic_sfw.jl 3600 0.4 0 0.05 exp true true agnostic
+# e.g.  julia --project=. src/matrix_completion_stochastic_sfw.jl 3600 1.0 0 5000 exp true true agnostic
 
 include("matrix_completion_stochastic.jl")      # entry_batch_oracle and the setup; its own run block is not executed
 

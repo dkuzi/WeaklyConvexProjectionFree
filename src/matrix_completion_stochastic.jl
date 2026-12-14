@@ -5,10 +5,11 @@
 #     julia --project=. src/matrix_completion_stochastic.jl [time_limit] [fraction] [seed] [batch] [bound] [remove_biases] [tight_tau]
 #
 #   fraction: share of the ratings that forms the problem (the data set Ω), as in matrix_completion.jl
-#   batch:    share of Ω drawn at every subgradient call (default 0.1); 1 gives the exact subgradient
+#   batch:    number of ratings drawn from Ω at every subgradient call (default 10000, at most |Ω|), or full for all
+#             of Ω, which gives the exact subgradient
 #   bound:    the G used in the schedule: batch (default, the worst-case bound of the batch gradients, needed for the
 #             guarantee) or full (the bound of the full gradient, shorter stages, heuristic)
-# e.g.  julia --project=. src/matrix_completion_stochastic.jl 3600 0.4 0 0.05
+# e.g.  julia --project=. src/matrix_completion_stochastic.jl 3600 1.0 0 5000
 
 include("matrix_completion.jl")      # problem definition; its own run block is not executed
 
@@ -57,16 +58,17 @@ function stochastic_completion_setup(args)
     time_limit = isempty(args) ? 3600.0 : parse(Float64, args[1])
     fraction   = length(args) < 2 ? 1.0 : parse(Float64, args[2])
     seed       = length(args) < 3 ? 0 : parse(Int, args[3])
-    share      = length(args) < 4 ? 0.1 : parse(Float64, args[4])
+    batch      = length(args) < 4 ? "" : args[4]
     remove_biases = length(args) < 6 ? false : parse(Bool, args[6])
     tight_tau     = length(args) < 7 ? false : parse(Bool, args[7])
-    0 < share <= 1 || error("batch must be a share of Ω in (0, 1]")
 
     root = joinpath(@__DIR__, "..")
     S = setup_matrix_completion(joinpath(root, "ml-latest-small", "ratings.csv"); fraction=fraction, seed=seed,
                                 remove_biases=remove_biases, tight_tau=tight_tau)
-    batchsize = max(1, round(Int, share * length(S.P.idx)))
-    tag = "$(fraction)_$(seed)_batch$(share)" * (remove_biases ? "_nobias" : "") * (tight_tau ? "_tighttau" : "")
+    N = length(S.P.idx)
+    batchsize = batch == "" ? min(10_000, N) : batch == "full" ? N : parse(Int, batch)
+    1 <= batchsize <= N || error("batch must lie between 1 and |Ω| = $N, or be full")
+    tag = "$(fraction)_$(seed)_batch$(batchsize)" * (remove_biases ? "_nobias" : "") * (tight_tau ? "_tighttau" : "")
     println("users=$(S.P.m)  movies=$(S.P.n)  observations=$(length(S.P.idx))  batch=$batchsize  tau=$(S.tau)  f(x0)=$(S.f(S.x0))")
     return (; S, time_limit, seed, batchsize, tag, root)
 end

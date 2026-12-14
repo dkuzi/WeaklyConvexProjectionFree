@@ -4,9 +4,9 @@
 # Run from the project root:
 #     julia --project=. src/matrix_completion_stochastic_pgd.jl [time_limit] [fraction] [seed] [batch] [alpha0] [remove_biases] [tight_tau]
 #
-#   batch:  share of Ω drawn at every subgradient call (default 0.1); 1 gives the exact subgradient
-#   alpha0: step factor, step size alpha0 / (‖g(x0)‖ √t) (default 10, suited to batch 0.1; tune it for each batch size)
-# e.g.  julia --project=. src/matrix_completion_stochastic_pgd.jl 3600 0.4 0 0.05
+#   batch:  number of ratings drawn at every subgradient call (default 10000), or full
+#   alpha0: step factor, step size alpha0 / (‖g(x0)‖ √t) (default 10; tune it for each batch size)
+# e.g.  julia --project=. src/matrix_completion_stochastic_pgd.jl 3600 1.0 0 5000
 
 include("matrix_completion_stochastic.jl")      # entry_batch_oracle and the setup; its own run block is not executed
 
