@@ -120,7 +120,7 @@ function stochastic_frank_wolfe_baseline(f, stoch_grad!, lmo, x0;
     try
         FrankWolfe.stochastic_frank_wolfe(BatchOracleObjective(f, stoch_grad!, zeros(size(start))), lmo, start;
                                           momentum_iterator=momentum_iterator, line_search=line_search,
-                                          batch_size=1, max_iteration=max_iter - 1, timeout=time_limit,
+                                          batch_size=1, max_iteration=max_iter - 1, timeout=time_limit, 
                                           callback=callback, verbose=false)
     finally
         io === nothing || close(io)
