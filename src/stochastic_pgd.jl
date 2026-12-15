@@ -10,6 +10,12 @@ where `stoch_grad!(storage, x)` writes an unbiased estimate of a subgradient. `g
 sets the step scale (default: the norm of one separate draw at x0). The step deliberately does not depend on ‖g_t‖,
 which would bias it. The projection is exact and applied at every iteration.
 
+`step_rule` selects other (heuristic) step sizes:
+- `:sqrt` (default): the rule above;
+- `:adagrad`: AdaGrad-Norm, α_t = alpha0 / √(Σ_{s≤t} ‖g_s‖²), which does depend on the gradients (no `gscale` needed);
+  the first step has length alpha0;
+- `:strongly_convex`: α_t = 1 / (mu t) with the modulus `mu` (`alpha0` is not used); meant to be tried with mu = ρ.
+
 `f` is evaluated every `check_every` iterations (and at the end), for logging, the best point and the optional
 target `f_star`.
 
@@ -24,6 +30,8 @@ If `file_name` is given, one CSV row is written per check (plus row 0), with the
 function projected_subgradient_stochastic(f, stoch_grad!, x0, project;
                                           alpha0=1.0,
                                           gscale=nothing,
+                                          step_rule=:sqrt,                # or :adagrad, :strongly_convex
+                                          mu=nothing,                     # modulus of :strongly_convex
                                           return_point=:best_objective,   # or :random
                                           f_star=nothing,
                                           primal_tol=1e-4,
@@ -36,6 +44,9 @@ function projected_subgradient_stochastic(f, stoch_grad!, x0, project;
                                           verbose=false,
                                           print_every=10_000)
     return_point in (:best_objective, :random) || throw(ArgumentError("return_point must be :best_objective or :random"))
+    step_rule in (:sqrt, :adagrad, :strongly_convex) ||
+        throw(ArgumentError("step_rule must be :sqrt, :adagrad or :strongly_convex"))
+    step_rule == :strongly_convex && !(mu !== nothing && mu > 0) && throw(ArgumentError("mu > 0 is needed for :strongly_convex"))
     t_start = time()
     rng = StableRNG(seed)
     dist(x) = dist_to_solution === nothing ? NaN : dist_to_solution(x)
@@ -43,11 +54,14 @@ function projected_subgradient_stochastic(f, stoch_grad!, x0, project;
 
     x = project(Array{Float64}(x0))
     g = zeros(size(x))
-    if gscale === nothing
-        stoch_grad!(g, x)
-        gscale = norm(g)
+    if step_rule == :sqrt
+        if gscale === nothing
+            stoch_grad!(g, x)
+            gscale = norm(g)
+        end
+        gscale > 0 || throw(ArgumentError("gscale must be positive"))
     end
-    gscale > 0 || throw(ArgumentError("gscale must be positive"))
+    gsum = 0.0                           # Σ ‖g_s‖² for :adagrad
 
     fx       = f(x)
     f_best   = fx
@@ -82,7 +96,14 @@ function projected_subgradient_stochastic(f, stoch_grad!, x0, project;
             end
             stoch_grad!(g, x)
             t += 1
-            alpha = alpha0 / (gscale * sqrt(t))
+            if step_rule == :sqrt
+                alpha = alpha0 / (gscale * sqrt(t))
+            elseif step_rule == :adagrad
+                gsum += sum(abs2, g)
+                alpha = gsum > 0 ? alpha0 / sqrt(gsum) : 0.0
+            else
+                alpha = 1 / (mu * t)
+            end
 
             # x is now the point that gets the weight α_t (the one the gradient was taken at)
             weight += alpha

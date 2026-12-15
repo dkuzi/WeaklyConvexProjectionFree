@@ -72,8 +72,14 @@ end
     proximal_point_stochastic(f, stoch_grad!, x0, rho, lmo, R, G; kwargs...)
 
 Proximal point method for a ρ-weakly convex f with the anytime schedule and a stochastic oracle. Stage k runs
-`asgari_stochastic` for T_k = ⌈16 L² k / (ρ G R)⌉ blocks on f(x) + ρ‖x - x_{k-1}‖², L = G + 2ρR. `G` bounds the
-norm of the stochastic subgradients; R ≥ diam(X).
+`asgari_stochastic` for T_k = ⌈16 L² k / (μ G R)⌉ blocks on f(x) + ‖x - x_{k-1}‖² / (2λ_p), which is μ-strongly convex
+with μ = 1/λ_p - ρ, and L = G + R/λ_p. `G` bounds the norm of the stochastic subgradients; R ≥ diam(X).
+
+`lambda` ∈ (0, 2) sets the proximal parameter relative to the default: λ_p = lambda / (2ρ), so lambda = 1 is the
+default λ_p = 1/(2ρ) with μ = ρ and L = G + 2ρR, and μ = ρ (2/lambda - 1) in general. It must stay below 2, where
+λ_p = 1/ρ and the subproblem is only convex. A smaller lambda makes the subproblem more strongly convex but raises its
+gradient bound L; the bound L²/μ is smallest at lambda = 2ρ / (2ρ + G/R). The guarantee below is for lambda = 1; for
+other values the schedule only replaces ρ by μ (the same inner accuracy G R / k), which is not analysed.
 
 `f` is the exact objective. It is used only at checks (every `check_every` blocks), for logging, the best point and
 the optional target `f_star`; it does not enter the iterates.
@@ -89,12 +95,15 @@ Returns `(x, history)`:
 If `file_name` is given, one CSV row is written at every check (plus row 0 for x0). `step` is ‖x - x_{k-1}‖.
 """
 function proximal_point_stochastic(f, stoch_grad!, x0, rho, lmo, R, G;
+                                   lambda=1.0,                      # proximal parameter relative to 1/(2ρ): λ_p = lambda/(2ρ), 0 < lambda < 2
                                    return_point=:best_objective,    # or :random_recent
                                    f_star=nothing,                  # optional known optimal value
                                    primal_tol=1e-4,                 # stop if f(x) - f_star ≤ primal_tol
+                                   inner_iters=0,                   # constant bound on number of inner iterations (blocks). 0 means computed bound
                                    max_iter=typemax(Int),           # maximum number of stages
                                    time_limit=Inf,
                                    check_every=100,
+                                   check_stages=1,                  # with few blocks per stage: check only every check_stages-th stage end
                                    seed=0,                          # for the random output stage
                                    dist_to_solution=nothing,
                                    file_name=nothing,
@@ -105,7 +114,10 @@ function proximal_point_stochastic(f, stoch_grad!, x0, rho, lmo, R, G;
     t_start  = time()
     deadline = t_start + time_limit
     rng = StableRNG(seed)
-    L = G + 2 * rho * R
+    0 < lambda < 2 || throw(ArgumentError("lambda must lie in (0, 2): the proximal parameter lambda/(2 rho) must stay below 1/rho"))
+    inv_lambda = 2 * rho / lambda        # 1/λ_p
+    mu = inv_lambda - rho                # strong convexity modulus of the subproblems (exactly ρ for lambda = 1)
+    L = G + R * inv_lambda
 
     gap(fx) = f_star === nothing ? NaN : fx - f_star
     dist(x) = dist_to_solution === nothing ? NaN : dist_to_solution(x)
@@ -117,6 +129,7 @@ function proximal_point_stochastic(f, stoch_grad!, x0, rho, lmo, R, G;
     # Uniform sample from the centers of the stages in (k/2, k], storing only a few of them: each stage gets a random
     # priority and the smallest priority in the window is taken (a sliding-window minimum).
     window = Tuple{Int,Float64,Matrix{Float64}}[]
+    stage_blocks = Ref(0)                                        # blocks of the running stage, for check_stages
 
     history     = NamedTuple[]
     k           = 0
@@ -155,11 +168,16 @@ function proximal_point_stochastic(f, stoch_grad!, x0, rho, lmo, R, G;
             xc = copy(xk)                                        # prox center
             function prox_grad!(storage, z)
                 stoch_grad!(storage, z)
-                storage .+= (2 * rho) .* (z .- xc)
+                storage .+= inv_lambda .* (z .- xc)
                 return storage
             end
             fx, x_reached = NaN, nothing
             function check(state)
+                # a check at the end of a short stage (fewer than check_every blocks) is skipped unless it is the
+                # check_stages-th stage: evaluating f would otherwise cost more than the stage itself
+                if check_stages > 1 && state.iter == stage_blocks[] && state.iter % check_every != 0 && (k + 1) % check_stages != 0
+                    return false
+                end
                 fx = f(state.x)
                 if fx < f_best
                     f_best = fx
@@ -173,8 +191,10 @@ function proximal_point_stochastic(f, stoch_grad!, x0, rho, lmo, R, G;
                 return false
             end
 
-            blocks = ceil(Int, 16 * L^2 * (k + 1) / (rho * G * R))
-            xk, stats = asgari_stochastic(prox_grad!, lmo, xc, rho, R, L, blocks;
+            bound = 16 * L^2 * (k + 1) / (mu * G * R)
+            blocks = ceil(Int, inner_iters == 0 ? bound : min(inner_iters, bound))
+            stage_blocks[] = blocks
+            xk, stats = asgari_stochastic(prox_grad!, lmo, xc, mu, R, L, blocks;
                                           check_every=check_every, time_limit=remaining, callback=check)
             k += 1
             total_inner += stats.blocks

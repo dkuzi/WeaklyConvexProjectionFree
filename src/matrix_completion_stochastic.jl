@@ -2,13 +2,17 @@
 # observed ratings: every subgradient call draws a new batch of the entries in Ω.
 #
 # Run from the project root:
-#     julia --project=. src/matrix_completion_stochastic.jl [time_limit] [fraction] [seed] [batch] [bound] [remove_biases] [tight_tau]
+#     julia --project=. src/matrix_completion_stochastic.jl [time_limit] [fraction] [seed] [batch] [bound] [remove_biases] [tight_tau] [lambda] [inner_iters]
 #
 #   fraction: share of the ratings that forms the problem (the data set Ω), as in matrix_completion.jl
 #   batch:    number of ratings drawn from Ω at every subgradient call (default 10000, at most |Ω|), or full for all
 #             of Ω, which gives the exact subgradient
+#   lambda:   proximal parameter relative to the default 1/(2ρ), 0 < lambda < 2 (default 1; default: the same as 1);
+#             the prox parameter is lambda/(2ρ), see proximal_point_stochastic
+#   inner_iters: heuristic cap on the blocks per stage: min(scheduled, inner_iters); 0 (default) is the schedule
 #   bound:    the G used in the schedule: batch (default, the worst-case bound of the batch gradients, needed for the
-#             guarantee) or full (the bound of the full gradient, shorter stages, heuristic)
+#             guarantee), full (the bound of the full gradient, shorter stages, heuristic), batchx0.1 (a fraction 0.1 of
+#             the batch bound, heuristic) or a number (G itself, heuristic)
 # e.g.  julia --project=. src/matrix_completion_stochastic.jl 3600 1.0 0 5000
 
 include("matrix_completion.jl")      # problem definition; its own run block is not executed
@@ -77,16 +81,21 @@ end
 if abspath(PROGRAM_FILE) == @__FILE__
     (; S, time_limit, seed, batchsize, tag, root) = stochastic_completion_setup(ARGS)
     bound = length(ARGS) < 5 ? "batch" : ARGS[5]
-    bound in ("batch", "full") || error("bound must be batch or full")
-    G = bound == "batch" ? entry_batch_bound(S.P, batchsize) : S.G
-    println("rho=$(S.rho)  R=$(S.R)  G=$G ($bound)")
+    G = bound == "batch" ? entry_batch_bound(S.P, batchsize) :
+        bound == "full" ? S.G :
+        startswith(bound, "batchx") ? parse(Float64, bound[7:end]) * entry_batch_bound(S.P, batchsize) :
+        tryparse(Float64, bound) !== nothing ? parse(Float64, bound) :
+        error("bound must be batch, full, batchx<factor> or a number")
+    lambda = length(ARGS) < 8 || ARGS[8] == "default" ? 1.0 : parse(Float64, ARGS[8])
+    inner_iters = length(ARGS) < 9 ? 0 : parse(Int, ARGS[9])
+    println("rho=$(S.rho)  R=$(S.R)  G=$G ($bound)  lambda=$lambda  (prox parameter $(lambda / (2 * S.rho)), mu=$(S.rho * (2 / lambda - 1)))")
 
     x, history = proximal_point_stochastic(S.f, entry_batch_oracle(S.P, batchsize; seed=seed), S.x0, S.rho, S.lmo, S.R, G;
                                            f_star=S.f_star, primal_tol=1e-2 * S.f(S.x0), time_limit=time_limit,
-                                           check_every=10, seed=seed, verbose=true,
+                                           check_every=10, seed=seed, lambda=lambda, inner_iters=inner_iters, verbose=true,
                                            # not a distance: logs the training RMSE in the CSV column "dist_to_solution"
                                            dist_to_solution=X -> rmse(S.P, X),
-                                           file_name=joinpath(root, "output", "matrix_completion_stochastic_$(tag)_$(bound).csv"))
+                                           file_name=joinpath(root, "output", "matrix_completion_stochastic_$(tag)_$(bound)$(lambda == 1 ? "" : "_lam$(lambda)")$(inner_iters > 0 ? "_inner$(inner_iters)" : "").csv"))
 
     println("final f=$(S.f(x))  training RMSE=$(rmse(S.P, x))")
 end

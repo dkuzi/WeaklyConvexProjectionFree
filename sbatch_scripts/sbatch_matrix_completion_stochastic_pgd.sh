@@ -13,7 +13,7 @@
 # force-stopped by the server. If you make the expected time too long, it will
 # take longer for the job to start. Here, we say the job will take 5 minutes.
 #              d-hh:mm:ss
-#SBATCH --time=0-12:00:00
+#SBATCH --time=0-05:00:00
 
 # Define the partition on which the job shall run. May be omitted.
 # How much memory you need.
@@ -29,4 +29,4 @@
 # For more values, check "man sbatch"
 #SBATCH --mail-type=FAIL
 
-julia --project src/matrix_completion_stochastic_pgd.jl $1 $2 $3 $4 $5 $6 $7
+julia --project src/matrix_completion_stochastic_pgd.jl $1 $2 $3 $4 $5 $6 $7 $8
