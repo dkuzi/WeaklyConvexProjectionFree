@@ -1,15 +1,15 @@
-# Tuning grid of the stochastic PPA on robust matrix completion (full dataset): lambda x inner_iters, G fixed to the
+# Final setup of the stochastic PPA on robust matrix completion (full dataset): lambda x inner_iters, G fixed to the
 # computed batch bound.
-tuning = true                                      # true: tuning on seed 100, 30 minutes per run; false: final runs on seeds 0-4, 4 hours
-time = tuning ? 1800 : 14400                       # seconds of solving
+tuning = false                                     # true: tuning on seed 100, 30 minutes per run; false: final runs on seeds 0-4, 10 hours
+time = tuning ? 1800 : 36000                       # seconds of solving (10 hours for the final runs)
 seeds = tuning ? [100] : [0, 1, 2, 3, 4]           # 100 is not one of the seeds of the final runs
-sbatch_time = tuning ? ["--time=0-01:00:00"] : String[]     # a shorter limit than the script's 5 hours helps the queue
+sbatch_time = tuning ? ["--time=0-01:00:00"] : String[]     # the script's limit is 11 hours; a shorter one helps the queue
 frac = 1.0
-batch_sizes = [1000, 10000, "full"]                # numbers of ratings; the full dataset has 100836
+batch_sizes = [10000, "full"]                # numbers of ratings; the full dataset has 100836
 bound = "batch"                                    # G: the computed worst-case bound of the batch gradients
 
 lambdas = [1.0, 1.5, 1.9]                          # relative to 1/(2ρ); 1.0 is the default
-inners  = [3, 50, 100, 200, 0]                     # blocks per stage; 0 is the scheduled number
+inners  = [500, 1000, 1500, 0]                     # blocks per stage; 0 is the scheduled number
 configs = vec([(l, i) for l in lambdas, i in inners])
 println(length(configs) * length(batch_sizes) * length(seeds), " jobs")
 

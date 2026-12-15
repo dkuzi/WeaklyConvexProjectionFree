@@ -5,7 +5,7 @@ seeds = tuning ? [100] : [0, 1, 2, 3, 4]
 sbatch_time = tuning ? ["--time=0-01:00:00"] : String[]     # a shorter limit than the script's 5 hours helps the queue
 batch_sizes = [128, 1024, "full"]                  # numbers of pairs; "full" is all 10^6 pairs of the list
 
-lambdas = [1.0, 1.9]                               # relative to 1/(2ρ); G is always the computed bound
+lambdas = [1.0, 1.5, 1.9]                               # relative to 1/(2ρ); G is always the computed bound
 inners  = [3, 0]                                   # blocks per stage; 0 is the scheduled number
 configs = vec([(l, i) for l in lambdas, i in inners])
 

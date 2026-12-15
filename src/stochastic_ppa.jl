@@ -92,7 +92,8 @@ Returns `(x, history)`:
 - otherwise, by `return_point`: `:best_objective` (default) is the best point seen at a check (no guarantee);
   `:random_recent` is the random center of the guarantee above.
 
-If `file_name` is given, one CSV row is written at every check (plus row 0 for x0). `step` is ‖x - x_{k-1}‖.
+If `file_name` is given, one CSV row is written at every check (plus row 0 for x0). `step` is ‖x - x_{k-1}‖/λ_p with λ_p = lambda/(2ρ), the usual
+estimate of the gradient of the Moreau envelope at the center x_{k-1}.
 """
 function proximal_point_stochastic(f, stoch_grad!, x0, rho, lmo, R, G;
                                    lambda=1.0,                      # proximal parameter relative to 1/(2ρ): λ_p = lambda/(2ρ), 0 < lambda < 2
@@ -183,7 +184,7 @@ function proximal_point_stochastic(f, stoch_grad!, x0, rho, lmo, R, G;
                     f_best = fx
                     x_fbest .= state.x
                 end
-                log_row(k + 1, fx, norm(state.x - xc), state.x, state.iter, state.lmo_calls)
+                log_row(k + 1, fx, norm(state.x - xc) * inv_lambda, state.x, state.iter, state.lmo_calls)
                 if f_star !== nothing && gap(fx) <= primal_tol
                     x_reached = copy(state.x)
                     return true
@@ -199,7 +200,7 @@ function proximal_point_stochastic(f, stoch_grad!, x0, rho, lmo, R, G;
             k += 1
             total_inner += stats.blocks
             total_lmo   += stats.lmo_calls
-            step = norm(xk - xc)
+            step = norm(xk - xc) * inv_lambda                    # ‖x - x_c‖/λ_p ≈ gradient of the Moreau envelope
 
             if !stats.timed_out && x_reached === nothing         # only completed stages enter the output rule
                 priority = rand(rng)
