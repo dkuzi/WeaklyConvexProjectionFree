@@ -95,7 +95,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
                                            check_every=10, seed=seed, lambda=lambda, inner_iters=inner_iters, verbose=true,
                                            # not a distance: logs the training RMSE in the CSV column "dist_to_solution"
                                            dist_to_solution=X -> rmse(S.P, X),
-                                           file_name=joinpath(root, "output", "matrix_completion_stochastic_$(tag)_$(bound)$(lambda == 1 ? "" : "_lam$(lambda)")$(inner_iters > 0 ? "_inner$(inner_iters)" : "").csv"))
+                                           file_name=joinpath(root, "experiment_output", "matrix_completion_stochastic_$(tag)_$(bound)$(lambda == 1 ? "" : "_lam$(lambda)")$(inner_iters > 0 ? "_inner$(inner_iters)" : "").csv"))
 
     println("final f=$(S.f(x))  training RMSE=$(rmse(S.P, x))")
 end

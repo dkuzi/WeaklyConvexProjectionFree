@@ -26,7 +26,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
                                                  primal_tol=1e-2 * S.f(S.x0), time_limit=time_limit,
                                                  check_every=10, verbose=true, print_every=100,
                                                  dist_to_solution=X -> rmse(S.P, X),
-                                                 file_name=joinpath(root, "output", "matrix_completion_stochastic_sfw_$(tag)_mom$(momentum)_$(step).csv"))
+                                                 file_name=joinpath(root, "experiment_output", "matrix_completion_stochastic_sfw_$(tag)_mom$(momentum)_$(step).csv"))
 
     println("final f=$(S.f(x))  training RMSE=$(rmse(S.P, x))")
 end

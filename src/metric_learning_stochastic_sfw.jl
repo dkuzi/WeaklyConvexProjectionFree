@@ -21,7 +21,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     step in ("nonconvex", "agnostic") || error("step must be nonconvex or agnostic")
     line_search = step == "nonconvex" ? FrankWolfe.Nonconvex() : FrankWolfe.Agnostic()
 
-    run_file = joinpath(root, "output", "metric_stochastic_sfw_$(tag)_mom$(momentum)_$(step).csv")
+    run_file = joinpath(root, "experiment_output", "metric_stochastic_sfw_$(tag)_mom$(momentum)_$(step).csv")
     monitor = make_monitor(S, run_file, opts)
     x, history = stochastic_frank_wolfe_baseline(S.f, metric_batch_oracle(S.P, batchsize; seed=seed), S.lmo, S.x0;
                                                  momentum_iterator=momentum_iterator, line_search=line_search,

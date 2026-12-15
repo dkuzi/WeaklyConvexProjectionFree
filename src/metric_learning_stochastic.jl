@@ -127,7 +127,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     check_stages = cli_option(opts, "check_stages", 1)
     println("lambda=$lambda  (prox parameter $(lambda / (2 * S.rho)), mu=$(S.rho * (2 / lambda - 1)))")
 
-    run_file = joinpath(root, "output", "metric_stochastic_$(tag)_G$(round(G; sigdigits=3))$(lambda == 1 ? "" : "_lam$(lambda)")$(inner_iters > 0 ? "_inner$(inner_iters)" : "").csv")
+    run_file = joinpath(root, "experiment_output", "metric_stochastic_$(tag)_G$(round(G; sigdigits=3))$(lambda == 1 ? "" : "_lam$(lambda)")$(inner_iters > 0 ? "_inner$(inner_iters)" : "").csv")
     monitor = make_monitor(S, run_file, opts)
     x, history = proximal_point_stochastic(S.f, metric_batch_oracle(S.P, batchsize; seed=seed), S.x0, S.rho, S.lmo, S.R, G;
                                            time_limit=time_limit, check_every=check, seed=seed, lambda=lambda, inner_iters=inner_iters, check_stages=check_stages, verbose=true,

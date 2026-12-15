@@ -25,7 +25,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     suffix = rule == "sqrt" ? "_a$(alpha0)" : rule == "adagrad" ? "_adagrad_a$(alpha0)" : "_strong"
     println("rule=$rule  alpha0=$alpha0  gscale=$gscale  mu=$(S.rho)")
 
-    run_file = joinpath(root, "output", "metric_stochastic_pgd_$(tag)$(suffix).csv")
+    run_file = joinpath(root, "experiment_output", "metric_stochastic_pgd_$(tag)$(suffix).csv")
     monitor = make_monitor(S, run_file, opts)
     x, history = projected_subgradient_stochastic(S.f, metric_batch_oracle(S.P, batchsize; seed=seed), S.x0,
                                                   W -> project_nuclear_ball(W, S.radius);
