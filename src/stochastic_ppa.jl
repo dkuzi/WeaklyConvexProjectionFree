@@ -12,6 +12,9 @@ The inner method of `asgari_strongly_convex` for a fixed number of blocks, witho
 subgradient oracle of the μ-strongly convex function (bounded by `L` on B(x0, R)). Returns `(x, stats)`, where `x`
 is the weighted average of the LMO outputs (feasible), and `stats = (blocks, lmo_calls, timed_out)`.
 
+`time_limit` is checked before every block and every `10 * check_every` LMO calls within a block; a block that runs out
+of time is dropped, so `x` is the result of the completed blocks.
+
 `callback(state)` is called every `check_every` blocks and after the last one, with `state = (iter, lmo_calls, x)`;
 returning `true` stops the solver. `x` is a work array: do not modify or keep it.
 """
@@ -39,7 +42,12 @@ function asgari_stochastic(stoch_grad!, lmo, x0, mu, R, L, blocks;
         bt = max(1, ceil(Int, (mu^2 * R^2 / L^2) * t))
         step = mu / bt
         fill!(Qbar, 0.0); fill!(xblk, 0.0)
-        for _ in 1:bt
+        for r in 1:bt
+            # a block can take far longer than the time budget: also check the time inside it
+            if r % (10 * check_every) == 0 && time() - t_start >= time_limit
+                timed_out = true
+                break
+            end
             Qbar .+= Q
             x = compute_extreme_point(lmo, -Q)
             lmo_calls += 1
@@ -47,6 +55,7 @@ function asgari_stochastic(stoch_grad!, lmo, x0, mu, R, L, blocks;
             @. tmp = Q + step * (yt - x)
             Q .= tmp .* min(1.0, L / norm(tmp))              # onto B(0, L)
         end
+        timed_out && break                                   # the unfinished block is dropped
         Qbar ./= bt
 
         stoch_grad!(gt, yt)

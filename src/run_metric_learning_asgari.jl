@@ -1,10 +1,10 @@
-# Tuning grid of asgari_stochastic alone on low-rank metric learning (Fashion-MNIST, 10^6 pairs): G x mu_rel x batch size.
+# Second tuning round of asgari_stochastic alone on low-rank metric learning (Fashion-MNIST, 10^6 pairs): small mu_rel.
 time = 1800                                        # seconds of solving; the sbatch script's limit is 1 hour
 seeds = [100]
-batch_sizes = [128, 1024, 4096, 8192, "full"]      # numbers of pairs; "full" is all 10^6 pairs of the list
+batch_sizes = [128]                                # numbers of pairs
 
-Gs      = [10, 20, 50, nothing]                    # nothing: the computed (rigorous) bound
-mu_rels = [0.5, 0.7, 1.0, 1.5, 2.0]                # μ = mu_rel * ρ
+Gs      = [5, 15, 30]                              # heuristic; nothing would be the computed (rigorous) bound
+mu_rels = [0.1, 0.2, 0.3, 0.4]                     # μ = mu_rel * ρ; 0.5 was the best value of the first round
 
 # Blocks get long when G is small (many LMO calls) or the batch is full (about 10 s per gradient): check more often, or
 # the run would have only a few rows and the best point would be chosen among few candidates.
